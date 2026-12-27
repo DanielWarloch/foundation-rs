@@ -223,7 +223,7 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
             }
             decode_hex(Field::Coinb1, raw.2, &mut work.coinb1)?;
             decode_hex(Field::Coinb2, raw.3, &mut work.coinb2)?;
-            for (_i, b) in raw.4.iter().enumerate() {
+            for b in raw.4.iter() {
                 let buf = hex_decode_array(b.as_bytes())?;
                 #[cfg(feature = "alloc")]
                 work.merkle_branch.push(buf);
@@ -232,7 +232,7 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
                     .push(buf)
                     .map_err(|_| Error::FixedSizeTooSmall {
                         fixed: 16,
-                        needed: _i,
+                        needed: work.merkle_branch.len(),
                     })?;
             }
             work.version = i32::from_be_bytes(hex_decode_array(raw.5.as_bytes())?);
