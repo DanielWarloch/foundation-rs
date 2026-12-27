@@ -108,23 +108,36 @@ fn a_message_does_not_wait_for_the_next_one() {
 
 // ----- login -----
 
+/// "No" is an answer: it must not look like one that never comes.
 #[test]
 fn a_refused_login_is_an_error() {
     for answer in [
+        r#""result":false,"error":null"#,
+        r#""result":null,"error":null"#,
+        r#""result":false"#,
         r#""result":null,"error":[24,"Unauthorized worker",null]"#,
         r#""result":false,"error":"Unauthorized worker""#,
         r#""result":false,"error":{"code":24,"message":"Unauthorized worker"}"#,
     ] {
         let (mut miner, pool) = authorizing();
         pool.sends(&format!(r#"{{"id":3,{answer}}}"#));
-        let got = next(&mut miner);
-        assert!(matches!(got, Err(Error::Pool { .. })), "{answer}: {got:?}");
+        assert!(next(&mut miner).is_err(), "{answer}");
         assert_eq!(
             now(miner.send_submit(share(1))),
             Err(Error::Unauthorized),
             "{answer}"
         );
     }
+}
+
+#[test]
+fn a_login_refused_without_a_reason_can_be_tried_again() {
+    let (mut miner, pool) = authorizing();
+    pool.sends(r#"{"id":3,"result":false,"error":null}"#);
+    assert_eq!(next(&mut miner), Err(Error::AuthorizationRefused));
+    now(miner.send_authorize("other".try_into().unwrap(), "x".try_into().unwrap())).unwrap();
+    pool.sends(r#"{"id":4,"result":true,"error":null}"#);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Authorized)));
 }
 
 // ----- shares -----

@@ -331,11 +331,12 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                         msg = Some(Message::Connected);
                     }
                     Some(ReqKind::Authorize) => {
-                        if consume!(response::parse_authorize(line)) {
-                            self.authorized = true;
-                            info!("Stratum v1 Client Authorized");
-                            msg = Some(Message::Authorized);
+                        if !consume!(response::parse_authorize(line)) {
+                            fail!(Error::AuthorizationRefused);
                         }
+                        self.authorized = true;
+                        info!("Stratum v1 Client Authorized");
+                        msg = Some(Message::Authorized);
                     }
                     Some(ReqKind::Submit) => {
                         match response::parse_submit(line) {
@@ -621,6 +622,12 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     ///       Usually composed by `"<UserName>.<WorkerName>"`.
     ///
     /// pass: a string with user password.
+    ///
+    /// ## Answer
+    ///
+    /// [`Client::poll_message`] reports [`Message::Authorized`]. When the pool
+    /// refuses the user, it returns [`Error::Pool`] with the reason, or
+    /// [`Error::AuthorizationRefused`] when the pool gives none.
     ///
     pub async fn send_authorize(&mut self, user: tstring!(64), pass: tstring!(64)) -> Result<()> {
         if !self.connected {

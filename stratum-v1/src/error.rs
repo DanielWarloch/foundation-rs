@@ -38,6 +38,10 @@ pub enum Error {
     AlreadyAuthorized,
     /// Client has not yet being authorized to submit a share
     Unauthorized,
+    /// The Pool refused the user, without giving a reason
+    ///
+    /// With a reason it is [`Error::Pool`].
+    AuthorizationRefused,
     /// Client has received an unknown Notficiation from Pool
     UnknownNotification,
 
