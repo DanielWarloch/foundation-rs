@@ -92,6 +92,20 @@ fn a_poll_reads_at_most_once() {
     }
 }
 
+/// The pool waits for `mining.subscribe`, so nothing more comes until the caller
+/// has the answer to `mining.configure`.
+#[test]
+fn a_message_does_not_wait_for_the_next_one() {
+    let (mut miner, pool) = configuring();
+    pool.ready_for_nothing();
+    pool.sends(CONFIGURED);
+    assert_eq!(poll_once(miner.poll_message()), Some(Ok(None)));
+    assert_eq!(
+        poll_once(miner.poll_message()),
+        Some(Ok(Some(Message::Configured)))
+    );
+}
+
 // ----- jobs -----
 
 /// The job of a real block gives the header, and so the hash, of that block.

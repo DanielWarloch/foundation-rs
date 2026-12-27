@@ -184,8 +184,8 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
 
     /// # Poll for a Message from the Pool
     ///
-    /// Parses at most one message out of the receive buffer, then tops the
-    /// buffer up from the network.
+    /// Returns the next message out of the receive buffer. Only when there is
+    /// none, the buffer is topped up from the network, for the next call.
     ///
     /// ## Failure behaviour
     ///
@@ -409,6 +409,13 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         // to surface the failure.
         result?;
 
+        // Reading on could keep the message from the caller for good: a ready
+        // transport can still have nothing to give, as TLS after a record without
+        // data, and the pool may be waiting for the answer to this very message.
+        if msg.is_some() {
+            return Ok(msg);
+        }
+
         if self.rx_free_pos == RX_BUF_SIZE {
             // The buffer is full and holds no terminator, so no terminator can
             // ever arrive for this frame. Reading again would only ask the
@@ -428,14 +435,14 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             // A chunk can span several frames, so only its size is logged here.
             debug!("read {} bytes @{}", n, self.rx_free_pos);
             // The slice is never empty here, so reading nothing means the pool
-            // closed the connection. A message parsed above is still handed
-            // over; the close is reported once the buffered frames are drained.
-            if n == 0 && msg.is_none() {
+            // closed the connection. It is reported here once the buffered frames
+            // are drained.
+            if n == 0 {
                 return Err(Error::Network);
             }
             self.rx_free_pos += n;
         }
-        Ok(msg)
+        Ok(None)
     }
 
     #[cfg(feature = "alloc")]
