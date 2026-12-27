@@ -16,6 +16,11 @@ use bitcoin_hashes::sha256d::Hash as DHash;
 #[cfg(not(feature = "alloc"))]
 const COINBASE_MAX: usize = COINB1_MAX + 8 + EXTRANONCE2_SIZE_MAX + COINB2_MAX;
 
+/// The bits [BIP 320] leaves to miners.
+///
+/// [BIP 320]: https://github.com/bitcoin/bips/blob/master/bip-0320.mediawiki
+const BIP320_VERSION_MASK: u32 = 0x1fff_e000;
+
 /// A block header, complete but for the nonce that the miner has to find.
 #[derive(Debug, PartialEq)]
 pub struct Header {
@@ -74,7 +79,10 @@ impl defmt::Format for Job {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub(crate) struct JobCreator {
     last_work: Option<Work>,
+    /// The bits the pool allows to roll.
     version_mask: u32,
+    /// The bits the caller asked for, if it named any.
+    wanted_version_mask: Option<u32>,
     pub(crate) version_rolling: bool,
     version_bits: u32,
     extranonce1: tvec!(u8, 8),
@@ -90,6 +98,10 @@ pub(crate) struct JobCreator {
 impl JobCreator {
     pub(crate) fn set_version_mask(&mut self, mask: u32) {
         self.version_mask = mask;
+    }
+
+    pub(crate) fn set_wanted_version_mask(&mut self, mask: Option<u32>) {
+        self.wanted_version_mask = mask;
     }
 
     pub(crate) fn set_extranonces(
@@ -194,12 +206,15 @@ impl JobCreator {
     pub(crate) fn roll(&mut self) -> Result<Job> {
         let work = self.last_work.as_ref().ok_or(Error::NoWork)?;
         let rolled_version = if self.version_rolling {
+            // Some pools allow all the 32 bits, whatever was asked for. The network
+            // refuses a block whose version is below 4, and nodes take unknown bits
+            // for a soft fork, so the others stay as the pool has set them.
+            let mask = self.version_mask & self.wanted_version_mask.unwrap_or(BIP320_VERSION_MASK);
             // Counts through the bits of the mask, wherever they are: subtracting
             // the mask adds one to the lowest of them, and carries over the gaps
             // between them. With a zero mask there is nothing to count.
-            self.version_bits =
-                self.version_bits.wrapping_sub(self.version_mask) & self.version_mask;
-            (work.version & !self.version_mask as i32) | self.version_bits as i32
+            self.version_bits = self.version_bits.wrapping_sub(mask) & mask;
+            (work.version & !mask as i32) | self.version_bits as i32
         } else {
             work.version
         };

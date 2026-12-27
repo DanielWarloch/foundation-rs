@@ -70,6 +70,9 @@ pub struct Request<P> {
 pub struct VersionRolling {
     /// Bits set to 1 can be changed by the miner.
     /// If a miner changes bits with mask value 0, the server will reject the submit.
+    ///
+    /// In [`Client::configuration`](crate::Client::configuration) this is what the pool
+    /// allows, which can be more than what was asked for.
     pub mask: Option<u32>,
     /// Minimum number of bits that it needs for efficient version rolling in hardware.
     pub min_bit_count: Option<u8>,

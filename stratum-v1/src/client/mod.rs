@@ -95,6 +95,8 @@ pub enum Message {
         accepted: u64,
         rejected: u64,
     },
+    /// The version bits that the pool allows to change from now on. They can be more
+    /// than those that were asked for.
     VersionMask(u32),
     /// The pool set the share difficulty with `mining.set_difficulty`.
     ///
@@ -178,6 +180,10 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
 impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: usize>
     Client<C, RX_BUF_SIZE, TX_BUF_SIZE>
 {
+    /// Choose what [`Client::roll_job`] changes from one job to the next.
+    ///
+    /// `version`: the bits that the pool allows out of those asked for in
+    /// [`VersionRolling::mask`], or out of the 16 bits of BIP 320 if none were named.
     pub fn enable_software_rolling(&mut self, version: bool, extranonce2: bool, ntime: bool) {
         self.job_creator.version_rolling = version;
         self.job_creator.extranonce2_rolling = extranonce2;
@@ -631,10 +637,12 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         }
         self.finish_send().await?;
         let minimum_difficulty = exts.minimum_difficulty;
+        let version_mask = exts.version_rolling.as_ref().and_then(|v| v.mask);
         let n = request::configure(self.req_id + 1, exts, self.tx_buf.as_mut_slice())?;
         let n = self.terminate(n)?;
         self.prepare_req(ReqKind::Configure)?;
         self.minimum_difficulty = minimum_difficulty;
+        self.job_creator.set_wanted_version_mask(version_mask);
         debug!("Send Configure: {} bytes, id = {}", n, self.req_id);
         self.send(n, Sensitivity::Public).await
     }

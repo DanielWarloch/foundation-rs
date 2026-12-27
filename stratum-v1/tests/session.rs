@@ -9,7 +9,7 @@
 mod pool;
 
 use pool::*;
-use stratum_v1::{Client, Error, Message, RejectReason, Share};
+use stratum_v1::{Client, Error, Extensions, Message, RejectReason, Share, VersionRolling};
 
 const DIFFICULTY_512: &str = r#"{"id":null,"method":"mining.set_difficulty","params":[512]}"#;
 
@@ -682,6 +682,27 @@ fn software_version_rolling_uses_the_granted_bits() {
     assert_eq!(versions, [0x2001, 0x4001, 0x6001]);
 }
 
+/// A client that asked for the version bits in `asked`, got those in `granted`, and
+/// has work with version 20000000.
+fn rolling_versions(asked: Option<u32>, granted: &str) -> Miner {
+    let pool = Pool::default();
+    let mut miner = Miner::new(pool.clone());
+    now(miner.send_configure(Extensions {
+        version_rolling: Some(VersionRolling {
+            mask: asked,
+            min_bit_count: None,
+        }),
+        ..no_extensions()
+    }))
+    .unwrap();
+    miner.enable_software_rolling(true, false, false);
+    pool.sends(&CONFIGURED.replace("1fffe000", granted));
+    pool.sends(&block_100000("a", true).replace(r#""00000001""#, r#""20000000""#));
+    assert_eq!(next(&mut miner), Ok(Some(Message::Configured)));
+    assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+    miner
+}
+
 /// Every version is a new one, also when the bits are not in one row.
 #[test]
 fn software_version_rolling_with_odd_masks() {
@@ -691,22 +712,41 @@ fn software_version_rolling_with_odd_masks() {
         ("80000000", 2),
         ("ffffffff", 100_000),
     ] {
-        let (mut miner, pool) = mining();
-        miner.enable_software_rolling(true, false, false);
-        pool.sends(&format!(
-            r#"{{"id":null,"method":"mining.set_version_mask","params":["{mask}"]}}"#
-        ));
-        pool.sends(&block_100000("a", true));
-        assert!(matches!(
-            next(&mut miner),
-            Ok(Some(Message::VersionMask(_)))
-        ));
-        assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+        let mut miner = rolling_versions(Some(0xffff_ffff), mask);
         let versions: std::collections::BTreeSet<i32> = (0..count)
             .map(|_| now(miner.roll_job()).unwrap().header.version)
             .collect();
         assert_eq!(versions.len(), count, "{mask}");
     }
+}
+
+/// A pool can allow more bits than it was asked for. Rolling them made versions such
+/// as 1, and the network refuses a block with that.
+#[test]
+fn software_version_rolling_leaves_the_other_bits_alone() {
+    for (asked, granted, versions) in [
+        (Some(0x1fff_e000), "ffffffff", [0x2000_2000, 0x2000_4000]),
+        (None, "ffffffff", [0x2000_2000, 0x2000_4000]),
+        (Some(0x1fff_e000), "00c00000", [0x2040_0000, 0x2080_0000]),
+        (Some(0x0000_00ff), "ffffffff", [0x2000_0001, 0x2000_0002]),
+        // None of the bits that were asked for.
+        (Some(0x1fff_e000), "e0001fff", [0x2000_0000, 0x2000_0000]),
+    ] {
+        let mut miner = rolling_versions(asked, granted);
+        let rolled = [(); 2].map(|()| now(miner.roll_job()).unwrap().header.version);
+        assert_eq!(rolled, versions, "{asked:x?} {granted}");
+    }
+    // The same for a mask that comes later.
+    let (mut miner, pool) = mining(); // asked for 1fffe000
+    miner.enable_software_rolling(true, false, false);
+    pool.sends(r#"{"id":null,"method":"mining.set_version_mask","params":["ffffffff"]}"#);
+    pool.sends(&block_100000("a", true));
+    assert_eq!(
+        next(&mut miner),
+        Ok(Some(Message::VersionMask(0xffff_ffff)))
+    );
+    assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+    assert_eq!(now(miner.roll_job()).unwrap().header.version, 0x2001);
 }
 
 /// Without the new extranonce1 the pool would refuse every share from here on.
