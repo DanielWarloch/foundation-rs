@@ -399,6 +399,40 @@ fn answers_out_of_order() {
     assert_eq!(next(&mut miner), Err(Error::IdNotFound(4)));
 }
 
+// ----- difficulty -----
+
+#[test]
+fn difficulties() {
+    for (sent, difficulty) in [
+        ("0.000001", 1e-6),
+        ("1e-9", 1e-9),
+        ("2.5", 2.5),
+        ("1000000000000000", 1e15),
+        ("1.5E+20", 1.5e20),
+        // The first one counts.
+        ("512,1", 512.0),
+    ] {
+        let (mut miner, pool) = mining();
+        pool.sends(&DIFFICULTY_512.replace("512", sent));
+        assert_eq!(
+            next(&mut miner),
+            Ok(Some(Message::Difficulty(difficulty))),
+            "{sent}"
+        );
+    }
+}
+
+/// None of these can be turned into a target.
+#[test]
+fn a_difficulty_that_is_none_is_an_error() {
+    for sent in ["null", "1e999", "0", "-1", "1e-999", "\"\"", "true", "[1]"] {
+        let (mut miner, pool) = mining();
+        pool.sends(&DIFFICULTY_512.replace("512", sent));
+        let got = next(&mut miner);
+        assert!(got.is_err(), "{sent}: {got:?}");
+    }
+}
+
 // ----- jobs -----
 
 /// The job of a real block gives the header, and so the hash, of that block.

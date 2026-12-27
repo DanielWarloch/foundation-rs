@@ -70,7 +70,7 @@ pub enum Error {
     /// next line terminator.
     LineTooLong,
 
-    /// The Pool sent a difficulty that is not a finite number
+    /// The Pool sent a difficulty that is not a finite number above zero
     InvalidDifficulty,
 
     /// One of the fixed size Vec or String si to small to contain the data

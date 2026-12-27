@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: © 2024 Foundation Devices, Inc. <hello@foundation.xyz>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::json::unescape;
+use super::json::{unescape, Nth};
 use crate::limits::{check_exact, JOB_ID_MAX, PREV_HASH_HEX_LEN};
 #[cfg(not(feature = "alloc"))]
 use crate::limits::{COINB1_MAX, COINB2_MAX};
@@ -192,14 +192,16 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
 }
 
 pub(crate) fn parse_set_difficulty(resp: &[u8]) -> Result<f64> {
-    let mut params = serde_json_core::from_slice::<Params<tvec!(f64, 1)>>(resp)?
+    // The first one, should there be more.
+    let Nth(difficulty) = serde_json_core::from_slice::<Params<Nth<f64, 0>>>(resp)?
         .0
         .params
         .ok_or(Error::RpcBadRequest)?;
-    let difficulty = params.pop().ok_or(Error::VecEmpty)?;
+    let difficulty = difficulty.ok_or(Error::InvalidDifficulty)?;
     // JSON has no NaN or infinity literals, but an out-of-range exponent
-    // parses to one, and it would propagate into the caller's target.
-    if !difficulty.is_finite() {
+    // parses to one, and it would propagate into the caller's target. So would
+    // zero, which has no target at all.
+    if !difficulty.is_finite() || difficulty <= 0.0 {
         return Err(Error::InvalidDifficulty);
     }
     Ok(difficulty)
@@ -584,6 +586,15 @@ mod tests {
             ),
             Err(Error::InvalidDifficulty)
         );
+
+        for params in ["[]", "[null]", "[0]", "[-1]"] {
+            let resp = std::format!(r#"{{"method":"mining.set_difficulty","params":{params}}}"#);
+            assert_eq!(
+                parse_set_difficulty(resp.as_bytes()),
+                Err(Error::InvalidDifficulty),
+                "{params}"
+            );
+        }
     }
 
     /// Like the responses, a notification can carry fields this client does not
