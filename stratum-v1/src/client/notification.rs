@@ -7,7 +7,7 @@ use crate::limits::{COINB1_MAX, COINB2_MAX, JOB_ID_MAX};
 use crate::{Error, Field, Result};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
-use faster_hex::hex_decode;
+use faster_hex::{hex_decode, hex_decode_array};
 #[cfg(not(feature = "alloc"))]
 use heapless::Vec;
 use serde::Deserialize;
@@ -67,9 +67,7 @@ pub(crate) fn parse_set_version_mask(resp: &[u8]) -> Result<u32> {
         .params
         .ok_or(Error::RpcBadRequest)?;
     let mask = params.pop().ok_or(Error::VecEmpty)?;
-    let mut v = [0; 4];
-    hex_decode(mask.as_bytes(), &mut v)?;
-    Ok(u32::from_be_bytes(v))
+    Ok(u32::from_be_bytes(hex_decode_array(mask.as_bytes())?))
 }
 
 /// Decode the hex of a `mining.notify` field into `dst`.
@@ -165,8 +163,7 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
             decode_hex(Field::Coinb1, raw.2, &mut work.coinb1)?;
             decode_hex(Field::Coinb2, raw.3, &mut work.coinb2)?;
             for (_i, b) in raw.4.iter().enumerate() {
-                let mut buf = [0; 32];
-                hex_decode(b.as_bytes(), &mut buf)?;
+                let buf = hex_decode_array(b.as_bytes())?;
                 #[cfg(feature = "alloc")]
                 work.merkle_branch.push(buf);
                 #[cfg(not(feature = "alloc"))]
@@ -177,13 +174,9 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
                         needed: _i,
                     })?;
             }
-            let mut v = [0; 4];
-            hex_decode(raw.5.as_bytes(), &mut v)?;
-            work.version = i32::from_be_bytes(v);
-            hex_decode(raw.6.as_bytes(), &mut v)?;
-            work.nbits = u32::from_be_bytes(v);
-            hex_decode(raw.7.as_bytes(), &mut v)?;
-            work.ntime = u32::from_be_bytes(v);
+            work.version = i32::from_be_bytes(hex_decode_array(raw.5.as_bytes())?);
+            work.nbits = u32::from_be_bytes(hex_decode_array(raw.6.as_bytes())?);
+            work.ntime = u32::from_be_bytes(hex_decode_array(raw.7.as_bytes())?);
             Ok(work)
         }
     }

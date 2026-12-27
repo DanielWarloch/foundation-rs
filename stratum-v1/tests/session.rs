@@ -390,6 +390,51 @@ fn block_100000_is_rebuilt() {
     assert_eq!(hash[..8], [0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xba, 0x27]);
 }
 
+/// Work cut short or too long would be hashed in vain.
+#[test]
+fn a_job_with_a_wrong_length_is_an_error() {
+    let good = block_100000("a", true);
+    for (from, to) in [
+        // Previous hash
+        ("1901125004612a17", ""),
+        ("1901125004612a17", "ff1901125004612a17"),
+        // Merkle branch
+        ("c40297f730dd7b5a", "ffc40297f730dd7b5a"),
+        ("c40297f730dd7b5a", ""),
+        (r#"["c4"#, r#"["é"#),
+        // Version, nbits, ntime
+        (r#""00000001""#, r#""0000000100""#),
+        (r#""00000001""#, r#""000001""#),
+        (r#""1b04864c""#, r#""1b04864cff""#),
+        (r#""1b04864c""#, r#""1b0486""#),
+        (r#""4d1b2237""#, r#""4d1b223700""#),
+        (r#""4d1b2237""#, r#""""#),
+        // Coinbase
+        ("ffffffff08044c86041b", "ffffffff08044c86041"),
+    ] {
+        let (mut miner, pool) = mining();
+        let bad = good.replacen(from, to, 1);
+        assert_ne!(bad, good);
+        pool.sends(&bad);
+        let got = next(&mut miner);
+        assert!(got.is_err(), "{from} -> {to}: {got:?}");
+        assert_eq!(now(miner.roll_job()), Err(Error::NoWork));
+    }
+}
+
+/// `1fffe0` is not `1fffe000`.
+#[test]
+fn a_version_mask_with_a_wrong_length_is_an_error() {
+    let (mut miner, pool) = mining();
+    pool.sends(r#"{"id":null,"method":"mining.set_version_mask","params":["1fffe0"]}"#);
+    assert!(next(&mut miner).is_err());
+
+    let (mut miner, pool) = configuring();
+    pool.sends(&CONFIGURED.replace("1fffe000", "1fffe0"));
+    assert!(next(&mut miner).is_err());
+    assert_eq!(miner.configuration(), None);
+}
+
 /// The bits granted in the `mining.configure` answer are the ones that are rolled.
 #[test]
 fn software_version_rolling_uses_the_granted_bits() {

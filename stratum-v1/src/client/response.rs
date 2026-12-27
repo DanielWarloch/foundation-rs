@@ -6,7 +6,7 @@ use crate::limits::{check_max, EXTRANONCE2_SIZE_MAX};
 use crate::{Error, Extensions, Field, Info, Result, VersionRolling};
 #[cfg(feature = "alloc")]
 use alloc::{string::String, vec::Vec};
-use faster_hex::hex_decode;
+use faster_hex::{hex_decode, hex_decode_array};
 #[cfg(not(feature = "alloc"))]
 use heapless::{String, Vec};
 use serde::{de::IgnoredAny, Deserialize, Deserializer};
@@ -294,11 +294,7 @@ pub(crate) fn parse_configure(resp: &[u8]) -> Result<Extensions> {
 
     let raw: ConfigureRespRaw = parse_response(resp)?;
     let mask = match raw.version_rolling_mask {
-        Some(mask) => {
-            let mut v = [0; 4];
-            hex_decode(mask.as_bytes(), &mut v)?;
-            Some(u32::from_be_bytes(v))
-        }
+        Some(mask) => Some(u32::from_be_bytes(hex_decode_array(mask.as_bytes())?)),
         None => None,
     };
     Ok(Extensions {
