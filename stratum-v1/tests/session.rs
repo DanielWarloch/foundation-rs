@@ -106,6 +106,48 @@ fn a_message_does_not_wait_for_the_next_one() {
     );
 }
 
+// ----- ids -----
+
+#[test]
+fn a_pool_may_send_the_id_back_as_a_string() {
+    let (mut miner, pool) = configuring();
+    pool.sends(&CONFIGURED.replace(r#""id":1"#, r#""id":"1""#));
+    assert_eq!(next(&mut miner), Ok(Some(Message::Configured)));
+}
+
+/// What makes a notification is its method, whatever its id.
+#[test]
+fn a_notification_may_have_an_id() {
+    for id in ["null", "0", "4", r#""4""#, r#""abc""#] {
+        let (mut miner, pool) = mining();
+        now(miner.send_submit(share(1))).unwrap(); // id 4
+        pool.sends(&DIFFICULTY_512.replace("null", id));
+        pool.sends(r#"{"id":4,"result":true,"error":null}"#);
+        assert_eq!(
+            next(&mut miner),
+            Ok(Some(Message::Difficulty(512.0))),
+            "{id}"
+        );
+        assert_eq!(
+            next(&mut miner),
+            Ok(Some(Message::Share {
+                accepted: 1,
+                rejected: 0
+            })),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn unknown_methods_are_skipped() {
+    let (mut miner, pool) = mining();
+    pool.sends(r#"{"id":null,"method":"mining.something_new","params":{"a":1}}"#);
+    pool.sends(r#"{"id":9,"method":"client.get_version","params":[]}"#);
+    pool.sends(DIFFICULTY_512);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Difficulty(512.0))));
+}
+
 // ----- login -----
 
 /// "No" is an answer: it must not look like one that never comes.

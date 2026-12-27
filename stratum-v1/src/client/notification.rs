@@ -12,7 +12,11 @@ use faster_hex::hex_decode;
 use heapless::Vec;
 use serde::Deserialize;
 
-use super::request::Request;
+/// The parameters of a notification. Its `id` has no meaning and can be anything.
+#[derive(Deserialize)]
+struct Params<P> {
+    params: Option<P>,
+}
 
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -58,7 +62,7 @@ pub(crate) fn parse_method(resp: &[u8]) -> Result<Notification> {
 }
 
 pub(crate) fn parse_set_version_mask(resp: &[u8]) -> Result<u32> {
-    let mut params = serde_json_core::from_slice::<Request<tvecstring!(8, 1)>>(resp)?
+    let mut params = serde_json_core::from_slice::<Params<tvecstring!(8, 1)>>(resp)?
         .0
         .params
         .ok_or(Error::RpcBadRequest)?;
@@ -184,7 +188,7 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
         }
     }
 
-    serde_json_core::from_slice::<Request<WorkRaw>>(resp)?
+    serde_json_core::from_slice::<Params<WorkRaw>>(resp)?
         .0
         .params
         .ok_or(Error::RpcBadRequest)?
@@ -192,7 +196,7 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
 }
 
 pub(crate) fn parse_set_difficulty(resp: &[u8]) -> Result<f64> {
-    let mut params = serde_json_core::from_slice::<Request<tvec!(f64, 1)>>(resp)?
+    let mut params = serde_json_core::from_slice::<Params<tvec!(f64, 1)>>(resp)?
         .0
         .params
         .ok_or(Error::RpcBadRequest)?;

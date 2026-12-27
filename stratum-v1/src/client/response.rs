@@ -9,29 +9,42 @@ use alloc::{string::String, vec::Vec};
 use faster_hex::hex_decode;
 #[cfg(not(feature = "alloc"))]
 use heapless::{String, Vec};
-use serde::{Deserialize, Deserializer};
+use serde::{de::IgnoredAny, Deserialize, Deserializer};
 use serde_json_core::str::EscapedStr;
 
+/// The id of a response, or `None` for a notification.
+///
+/// A frame with a method is a notification. Some pools give those an id too, and
+/// it must not be taken for the id of a request.
+///
+/// Some pools send the id of a request back as a string.
 pub(crate) fn parse_id(resp: &[u8]) -> Result<Option<u64>> {
-    #[derive(Debug, Deserialize)]
-    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-    struct IdOnly {
-        id: Option<u64>,
+    #[derive(Deserialize)]
+    struct MethodOnly {
+        method: Option<IgnoredAny>,
     }
-    let id = serde_json_core::from_slice::<IdOnly>(resp)?.0.id;
-    match id {
-        None => Ok(None),
-        Some(id) => Ok(Some(id)),
+    #[derive(Deserialize)]
+    struct IdOnly<T> {
+        id: Option<T>,
+    }
+
+    let frame: MethodOnly = serde_json_core::from_slice(resp)?.0;
+    if frame.method.is_some() {
+        return Ok(None);
+    }
+    match serde_json_core::from_slice::<IdOnly<u64>>(resp) {
+        Ok((frame, _)) => Ok(frame.id),
+        Err(e) => serde_json_core::from_slice::<IdOnly<&str>>(resp)
+            .ok()
+            .and_then(|(frame, _)| frame.id?.parse().ok())
+            .map(Some)
+            .ok_or(e.into()),
     }
 }
 
 ///Response representation.
 ///
-///When omitting `id`, it shall be serialized as `null` and means you're unable to identify `id` of
-///`Request`.
-///Note that JSON-RPCv2 specifies that `id` must be always present, therefore you're encouraged to
-///treat missing `id` as error, unless response is error itself, in which case it might be
-///indication that server treats request as invalid (e.g. unable to parse request's id).
+///The `id` is not part of it: [`parse_id`] reads it, in all the shapes it comes in.
 ///
 ///`jsonrpc` may be omitted during deserialization and defaults to v2.
 ///
@@ -41,13 +54,6 @@ pub(crate) fn parse_id(resp: &[u8]) -> Result<Option<u64>> {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Response<R> {
-    ///An identifier established by the Client.
-    ///
-    ///If not present, it is sent in response to invalid request (e.g. unable to recognize id).
-    ///
-    ///Must be present always, so `None` is serialized as `null`
-    pub id: Option<u64>,
-
     ///Content of response, depending on whether it is success or failure.
     pub payload: Result<R>,
 }
@@ -76,9 +82,8 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
         enum Key {
             Result,
             Error,
-            Id,
-            // Pools add their own fields, such as `difficulty`, and some send
-            // the standard `jsonrpc`.
+            // The `id`, and what pools add: their own fields, such as
+            // `difficulty`, and the standard `jsonrpc`.
             Unknown,
         }
 
@@ -101,8 +106,6 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
                     Ok(Key::Result)
                 } else if text.eq_ignore_ascii_case("error") {
                     Ok(Key::Error)
-                } else if text.eq_ignore_ascii_case("id") {
-                    Ok(Key::Id)
                 } else {
                     Ok(Key::Unknown)
                 }
@@ -131,7 +134,6 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
                 //Normally you'd use unitialized struct, but it is highly unlikely to guarantee
                 //safety of field-by-field initialization
                 let mut result = None;
-                let mut id = None;
 
                 while let Some(key) = map.next_key::<Key>()? {
                     match key {
@@ -163,9 +165,6 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
                             }
                             None => continue,
                         },
-                        Key::Id => {
-                            id = map.next_value::<Option<u64>>()?;
-                        }
                         Key::Unknown => {
                             map.next_value::<de::IgnoredAny>()?;
                         }
@@ -181,7 +180,6 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
                             ));
                         }
                     },
-                    id,
                 })
             }
         }
@@ -473,11 +471,25 @@ mod tests {
         let resp = br#"{ "id": null, "method": "mining.set_difficulty", "params": [2]}"#;
         assert_eq!(parse_id(resp), Ok(None));
 
-        let resp = br#"{ "id": "ab", "method": "mining.set_difficulty", "params": [2]}"#;
-        assert_eq!(
-            parse_id(resp),
-            Err(Error::JsonError(serde_json_core::de::Error::InvalidType))
-        );
+        let resp = br#"{"id":"7","result":true,"error":null}"#;
+        assert_eq!(parse_id(resp), Ok(Some(7)));
+
+        // Without a method it is a response, which has to say what it answers.
+        for id in [r#""ab""#, r#""""#, "-1", "[1]"] {
+            let resp = std::format!(r#"{{"id":{id},"result":true,"error":null}}"#);
+            assert_eq!(
+                parse_id(resp.as_bytes()).map_err(|e| matches!(e, Error::JsonError(_))),
+                Err(true),
+                "{id}"
+            );
+        }
+
+        // With a method it is a notification, whatever the id is.
+        for id in ["1", r#""1""#, r#""ab""#, "[1]"] {
+            let resp =
+                std::format!(r#"{{"id":{id},"method":"mining.set_difficulty","params":[2]}}"#);
+            assert_eq!(parse_id(resp.as_bytes()), Ok(None), "{id}");
+        }
     }
 
     #[test]
