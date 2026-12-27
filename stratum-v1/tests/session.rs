@@ -9,7 +9,7 @@
 mod pool;
 
 use pool::*;
-use stratum_v1::{Client, Error, Message, RejectReason};
+use stratum_v1::{Client, Error, Message, RejectReason, Share};
 
 const DIFFICULTY_512: &str = r#"{"id":null,"method":"mining.set_difficulty","params":[512]}"#;
 
@@ -768,4 +768,44 @@ fn a_request_that_does_not_fit_the_buffer_is_an_error() {
     };
     assert_eq!(connect("test-1234567"), (Err(Error::JsonBufferFull), 0));
     assert_eq!(connect("test-123456"), (Ok(()), 1));
+}
+
+/// Nobody answers a request that was never sent. It used to take a slot for the rest
+/// of the session, and after 16 of them nothing could be sent any more.
+#[test]
+fn a_request_that_does_not_fit_leaves_nothing_behind() {
+    let pool = Pool::default();
+    let mut miner = Client::<_, 1024, 128>::new(pool.clone());
+    now(miner.send_configure(no_extensions())).unwrap();
+    pool.sends(r#"{"id":1,"result":{},"error":null}"#);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Configured)));
+    now(miner.send_connect(None)).unwrap();
+    pool.sends(SUBSCRIBED);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Connected)));
+    now(miner.send_authorize("me.1".try_into().unwrap(), "x".try_into().unwrap())).unwrap();
+    let long = "x".repeat(60);
+    let long = || long.as_str().try_into().unwrap();
+    assert_eq!(
+        now(miner.send_authorize(long(), long())),
+        Err(Error::JsonBufferFull)
+    );
+    pool.sends(AUTHORIZED);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Authorized)));
+
+    for _ in 0..20 {
+        let share = Share {
+            job_id: long(),
+            ..share(1)
+        };
+        assert_eq!(now(miner.send_submit(share)), Err(Error::JsonBufferFull));
+    }
+    pool.received();
+    now(miner.send_submit(share(1))).unwrap();
+    // The user is the one that is logged in, not the one of the failed request.
+    assert_eq!(
+        pool.received(),
+        [
+            r#"{"id":4,"method":"mining.submit","params":["me.1","bf","00000001","504e86ed","00000001","00002000"]}"#
+        ]
+    );
 }

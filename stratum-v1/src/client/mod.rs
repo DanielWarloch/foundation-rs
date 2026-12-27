@@ -537,10 +537,22 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         Ok(None)
     }
 
+    /// Terminate the request of `len` bytes in the transmit buffer. Returns its
+    /// length on the wire.
+    ///
+    /// This is the last thing that can fail before a request changes any state.
+    fn terminate(&mut self, len: usize) -> Result<usize> {
+        // The serializer may fill the buffer completely.
+        *self.tx_buf.get_mut(len).ok_or(Error::JsonBufferFull)? = b'\n';
+        Ok(len + 1)
+    }
+
+    /// Take the next id for a request, and remember the request until its answer.
     #[cfg(feature = "alloc")]
-    fn prepare_req(&mut self, req_kind: ReqKind) {
+    fn prepare_req(&mut self, req_kind: ReqKind) -> Result<()> {
         self.req_id += 1;
         self.reqs.insert(self.req_id, req_kind);
+        Ok(())
     }
     #[cfg(not(feature = "alloc"))]
     fn prepare_req(&mut self, req_kind: ReqKind) -> Result<()> {
@@ -583,17 +595,11 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         Ok(())
     }
 
-    /// Terminate and send the serialized request sitting in the transmit buffer.
+    /// Send the terminated request of `len` bytes sitting in the transmit buffer.
     /// `sensitivity` is required so that every new request has to choose one.
     async fn send(&mut self, len: usize, sensitivity: Sensitivity) -> Result<()> {
-        // The serializer may fill the buffer completely; the terminator needs
-        // one byte beyond that.
-        if len >= TX_BUF_SIZE {
-            return Err(Error::JsonBufferFull);
-        }
-        self.tx_buf[len] = 0x0a;
-        debug!(">> {}", sensitivity.loggable(&self.tx_buf[..len + 1]));
-        self.tx_len = len + 1;
+        debug!(">> {}", sensitivity.loggable(&self.tx_buf[..len]));
+        self.tx_len = len;
         self.finish_send().await
     }
 
@@ -620,11 +626,9 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             return Err(Error::AlreadyConfigured);
         }
         self.finish_send().await?;
-        #[cfg(feature = "alloc")]
-        self.prepare_req(ReqKind::Configure);
-        #[cfg(not(feature = "alloc"))]
+        let n = request::configure(self.req_id + 1, exts, self.tx_buf.as_mut_slice())?;
+        let n = self.terminate(n)?;
         self.prepare_req(ReqKind::Configure)?;
-        let n = request::configure(self.req_id, exts, self.tx_buf.as_mut_slice())?;
         debug!("Send Configure: {} bytes, id = {}", n, self.req_id);
         self.send(n, Sensitivity::Public).await
     }
@@ -656,15 +660,14 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         }
         self.finish_send().await?;
         #[cfg(feature = "suggest-difficulty-request")]
-        let id = {
-            self.req_id += 1;
-            Some(self.req_id)
-        };
+        let id = Some(self.req_id + 1);
         #[cfg(feature = "suggest-difficulty-notification")]
         let id = None;
         let n = request::suggest_difficulty(id, difficulty, self.tx_buf.as_mut_slice())?;
+        let n = self.terminate(n)?;
         #[cfg(feature = "suggest-difficulty-request")]
         {
+            self.req_id += 1;
             self.suggestion = Some(PendingSuggestion {
                 id: self.req_id,
                 difficulty,
@@ -688,11 +691,9 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             return Err(Error::AlreadyConnected);
         }
         self.finish_send().await?;
-        #[cfg(feature = "alloc")]
-        self.prepare_req(ReqKind::Connect);
-        #[cfg(not(feature = "alloc"))]
+        let n = request::connect(self.req_id + 1, identifier, self.tx_buf.as_mut_slice())?;
+        let n = self.terminate(n)?;
         self.prepare_req(ReqKind::Connect)?;
-        let n = request::connect(self.req_id, identifier, self.tx_buf.as_mut_slice())?;
         debug!("Send Connect: {} bytes, id = {}", n, self.req_id);
         self.send(n, Sensitivity::Public).await
     }
@@ -720,12 +721,15 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             return Err(Error::AlreadyAuthorized);
         }
         self.finish_send().await?;
-        #[cfg(feature = "alloc")]
-        self.prepare_req(ReqKind::Authorize);
-        #[cfg(not(feature = "alloc"))]
+        let n = request::authorize(
+            self.req_id + 1,
+            user.clone(),
+            pass,
+            self.tx_buf.as_mut_slice(),
+        )?;
+        let n = self.terminate(n)?;
         self.prepare_req(ReqKind::Authorize)?;
-        self.user = user.clone();
-        let n = request::authorize(self.req_id, user, pass, self.tx_buf.as_mut_slice())?;
+        self.user = user;
         debug!("Send Authorize: {} bytes, id = {}", n, self.req_id);
         self.send(n, Sensitivity::Secret).await
     }
@@ -749,16 +753,14 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             return Err(Error::Unauthorized);
         }
         self.finish_send().await?;
-        #[cfg(feature = "alloc")]
-        self.prepare_req(ReqKind::Submit);
-        #[cfg(not(feature = "alloc"))]
-        self.prepare_req(ReqKind::Submit)?;
         let n = request::submit(
-            self.req_id,
+            self.req_id + 1,
             self.user.clone(),
             share,
             self.tx_buf.as_mut_slice(),
         )?;
+        let n = self.terminate(n)?;
+        self.prepare_req(ReqKind::Submit)?;
         debug!("Send Submit: {} bytes, id = {}", n, self.req_id);
         self.send(n, Sensitivity::Secret).await
     }
