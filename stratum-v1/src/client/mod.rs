@@ -5,6 +5,7 @@ mod job;
 mod json;
 mod notification;
 mod redact;
+mod reject;
 mod request;
 mod response;
 
@@ -15,6 +16,7 @@ use job::JobCreator;
 use notification::Notification;
 pub use notification::Work;
 use redact::Sensitivity;
+pub use reject::{RejectReason, Rejection};
 use request::ReqKind;
 pub use request::{Extensions, Info, Share, VersionRolling};
 use response::Subscription;
@@ -55,6 +57,7 @@ pub struct Client<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const T
     subscriptions: heapless::Vec<Subscription, 2>,
     shares_accepted: u64,
     shares_rejected: u64,
+    last_rejection: Option<Rejection>,
     req_id: u64,
     connected: bool,
     authorized: bool,
@@ -87,6 +90,8 @@ pub enum Message {
     Configured,
     Connected,
     Authorized,
+    /// The pool answered a share. These are the totals of the session;
+    /// [`Client::last_rejection`] tells why this share was rejected, if it was.
     Share {
         accepted: u64,
         rejected: u64,
@@ -140,6 +145,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             subscriptions: Vec::new(),
             shares_accepted: 0,
             shares_rejected: 0,
+            last_rejection: None,
             req_id: 0,
             connected: false,
             authorized: false,
@@ -188,6 +194,13 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     /// Zero until [`Message::Connected`] has been reported.
     pub fn extranonce2_size(&self) -> usize {
         self.job_creator.extranonce2_size()
+    }
+
+    /// Why the pool rejected the share that the last [`Message::Share`] is about.
+    ///
+    /// `None` if it accepted that share.
+    pub fn last_rejection(&self) -> Option<&Rejection> {
+        self.last_rejection.as_ref()
     }
 
     /// # Poll for a Message from the Pool
@@ -339,33 +352,35 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                         msg = Some(Message::Authorized);
                     }
                     Some(ReqKind::Submit) => {
-                        match response::parse_submit(line) {
-                            Ok(true) => {
+                        self.last_rejection = match response::parse_submit(line) {
+                            Ok(true) => None,
+                            Ok(false) => Some(Rejection::without_reason()),
+                            Err(Error::Pool {
+                                code,
+                                message,
+                                detail,
+                            }) => Some(Rejection::new(code, message, detail)),
+                            Err(e) => fail!(e),
+                        };
+                        match &self.last_rejection {
+                            None => {
                                 self.shares_accepted += 1;
                                 info!(
                                     "Share #{} Accepted, count: {}/{}",
                                     id, self.shares_accepted, self.shares_rejected
                                 );
                             }
-                            Ok(false) => {
+                            Some(rejection) => {
                                 self.shares_rejected += 1;
                                 info!(
-                                    "Share #{} Rejected, count: {}/{}, no reason given",
-                                    id, self.shares_accepted, self.shares_rejected
+                                    "Share #{} Rejected, count: {}/{}, reason: {:?}, code: {}",
+                                    id,
+                                    self.shares_accepted,
+                                    self.shares_rejected,
+                                    rejection.reason,
+                                    rejection.code
                                 );
                             }
-                            Err(Error::Pool {
-                                code: c, // TODO: use this code to differentiate why share has been rejected
-                                message: _,
-                                detail: _,
-                            }) => {
-                                self.shares_rejected += 1;
-                                info!(
-                                    "Share #{} Rejected, count: {}/{}, code: {}",
-                                    id, self.shares_accepted, self.shares_rejected, c
-                                );
-                            }
-                            Err(e) => fail!(e),
                         }
                         msg = Some(Message::Share {
                             accepted: self.shares_accepted,

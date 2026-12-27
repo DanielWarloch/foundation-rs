@@ -27,8 +27,8 @@ The client is transport-agnostic: it drives anything that implements
 - Job creation: `Client::roll_job` builds a `Job` (a block header plus the
   extranonce2 it used) from the current work, rolling the version, the
   extranonce2 and the ntime in software as enabled.
-- Share submission with `mining.submit`, and a running count of accepted and
-  rejected shares.
+- Share submission with `mining.submit`, a running count of accepted and
+  rejected shares, and why the pool rejected one (`Client::last_rejection`).
 - Read access to the current work (`Client::work`) and to the extranonces
   (`Client::extranonce1`, `Client::extranonce2_size`), for example to decode
   the block height from the coinbase.

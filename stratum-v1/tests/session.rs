@@ -9,7 +9,7 @@
 mod pool;
 
 use pool::*;
-use stratum_v1::{Client, Error, Message};
+use stratum_v1::{Client, Error, Message, RejectReason};
 
 const DIFFICULTY_512: &str = r#"{"id":null,"method":"mining.set_difficulty","params":[512]}"#;
 
@@ -193,6 +193,46 @@ fn an_accepted_share_counts_as_accepted() {
             "{answer}"
         );
     }
+}
+
+#[test]
+fn why_a_share_was_rejected() {
+    let (mut miner, pool) = mining();
+    let mut id = 3;
+    let mut rejection = |answer: &str| {
+        now(miner.send_submit(share(1))).unwrap();
+        id += 1;
+        pool.sends(&format!(r#"{{"id":{id},{answer}}}"#));
+        assert!(matches!(next(&mut miner), Ok(Some(Message::Share { .. }))));
+        miner
+            .last_rejection()
+            .map(|r| (r.reason, r.code, r.message.as_str().to_string()))
+    };
+    let because = |reason, code, message: &str| Some((reason, code, message.to_string()));
+
+    assert_eq!(rejection(r#""result":true,"error":null"#), None);
+    assert_eq!(
+        rejection(r#""result":null,"error":[23,"Low difficulty share",null]"#),
+        because(RejectReason::LowDifficulty, 23, "Low difficulty share")
+    );
+    assert_eq!(
+        rejection(r#""result":false,"error":null,"reject-reason":"Stale""#),
+        because(RejectReason::Stale, -1, "Stale")
+    );
+    assert_eq!(
+        rejection(r#""result":false,"error":{"code":22,"message":"Duplicate share"}"#),
+        because(RejectReason::Duplicate, 22, "Duplicate share")
+    );
+    assert_eq!(
+        rejection(r#""result":null,"error":"job not found""#),
+        because(RejectReason::JobNotFound, -1, "job not found")
+    );
+    assert_eq!(
+        rejection(r#""result":false,"error":null"#),
+        because(RejectReason::Other, -1, "")
+    );
+    // It is about the last share only.
+    assert_eq!(rejection(r#""result":true,"error":null"#), None);
 }
 
 /// Answers may come in another order than the shares.
