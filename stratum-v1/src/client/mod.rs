@@ -37,6 +37,11 @@ pub struct Client<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const T
     rx_buf: [u8; RX_BUF_SIZE],
     rx_free_pos: usize,
     tx_buf: [u8; TX_BUF_SIZE],
+    /// End of the request in `tx_buf` that is not fully sent yet, 0 if there is
+    /// none.
+    tx_len: usize,
+    /// How much of that request the transport has taken.
+    tx_pos: usize,
     #[cfg(feature = "alloc")]
     reqs: BTreeMap<u64, ReqKind>,
     #[cfg(not(feature = "alloc"))]
@@ -123,6 +128,8 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             rx_buf: [0; RX_BUF_SIZE],
             rx_free_pos: 0,
             tx_buf: [0; TX_BUF_SIZE],
+            tx_len: 0,
+            tx_pos: 0,
             #[cfg(feature = "alloc")]
             reqs: BTreeMap::new(),
             #[cfg(not(feature = "alloc"))]
@@ -459,7 +466,39 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         Ok(())
     }
 
-    /// Terminate and write the serialized request sitting in the transmit buffer.
+    /// Send what is left of the request in the transmit buffer, if anything.
+    ///
+    /// Every request does this before it touches the buffer. The previous one is
+    /// still there when its future was dropped halfway: the pool then has the
+    /// front of a line, and could read neither this line nor the next one if the
+    /// rest did not follow.
+    async fn finish_send(&mut self) -> Result<()> {
+        while self.tx_pos < self.tx_len {
+            // Not `write_all`: dropped halfway, it does not tell how far it got.
+            let n = self
+                .network_conn
+                .write(&self.tx_buf[self.tx_pos..self.tx_len])
+                .await
+                .map_err(|_| Error::Network)?;
+            if n == 0 {
+                return Err(Error::Network);
+            }
+            self.tx_pos += n;
+        }
+        if self.tx_len > 0 {
+            // A transport with a buffer of its own, such as TLS, may hold the
+            // request back until it is told.
+            self.network_conn
+                .flush()
+                .await
+                .map_err(|_| Error::Network)?;
+            self.tx_len = 0;
+            self.tx_pos = 0;
+        }
+        Ok(())
+    }
+
+    /// Terminate and send the serialized request sitting in the transmit buffer.
     /// `sensitivity` is required so that every new request has to choose one.
     async fn send(&mut self, len: usize, sensitivity: Sensitivity) -> Result<()> {
         // The serializer may fill the buffer completely; the terminator needs
@@ -469,10 +508,8 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         }
         self.tx_buf[len] = 0x0a;
         debug!(">> {}", sensitivity.loggable(&self.tx_buf[..len + 1]));
-        self.network_conn
-            .write_all(&self.tx_buf[..len + 1])
-            .await
-            .map_err(|_| Error::Network)
+        self.tx_len = len + 1;
+        self.finish_send().await
     }
 
     /// # Configure Client
@@ -481,10 +518,16 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     ///
     /// exts: a list of extensions to configure.
     ///
+    /// ## Cancellation
+    ///
+    /// This holds for every request: when the future is dropped, the pool may have
+    /// got the request in part. The next request sends the rest first.
+    ///
     pub async fn send_configure(&mut self, exts: Extensions) -> Result<()> {
         if self.configuration.is_some() {
             return Err(Error::AlreadyConfigured);
         }
+        self.finish_send().await?;
         #[cfg(feature = "alloc")]
         self.prepare_req(ReqKind::Configure);
         #[cfg(not(feature = "alloc"))]
@@ -519,6 +562,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         if self.configuration.is_none() {
             return Err(Error::NotConfigured);
         }
+        self.finish_send().await?;
         #[cfg(feature = "suggest-difficulty-request")]
         let id = {
             self.req_id += 1;
@@ -551,6 +595,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         if self.connected {
             return Err(Error::AlreadyConnected);
         }
+        self.finish_send().await?;
         #[cfg(feature = "alloc")]
         self.prepare_req(ReqKind::Connect);
         #[cfg(not(feature = "alloc"))]
@@ -576,6 +621,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         if self.authorized {
             return Err(Error::AlreadyAuthorized);
         }
+        self.finish_send().await?;
         #[cfg(feature = "alloc")]
         self.prepare_req(ReqKind::Authorize);
         #[cfg(not(feature = "alloc"))]
@@ -604,6 +650,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
         if !self.authorized {
             return Err(Error::Unauthorized);
         }
+        self.finish_send().await?;
         #[cfg(feature = "alloc")]
         self.prepare_req(ReqKind::Submit);
         #[cfg(not(feature = "alloc"))]

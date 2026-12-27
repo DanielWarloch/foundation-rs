@@ -134,3 +134,59 @@ fn block_100000_is_rebuilt() {
     hash.reverse();
     assert_eq!(hash[..8], [0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xba, 0x27]);
 }
+
+// ----- sending -----
+
+/// A connection with a buffer of its own holds a request back until it is flushed.
+#[test]
+fn a_request_reaches_the_pool() {
+    let (_miner, pool) = configuring();
+    assert_eq!(
+        pool.received(),
+        [
+            r#"{"id":1,"method":"mining.configure","params":[["version-rolling","minimum-difficulty"],{"version-rolling.mask":"1fffe000","version-rolling.min-bit-count":16,"minimum-difficulty.value":256}]}"#
+        ]
+    );
+}
+
+/// A cancelled send leaves half a line on the wire. The next one has to finish it,
+/// or the pool can read neither.
+#[test]
+fn a_cancelled_send_does_not_garble_the_next_one() {
+    let line = |id, nonce: &str| {
+        format!(
+            r#"{{"id":{id},"method":"mining.submit","params":["me.1","bf","00000001","504e86ed","{nonce}","00002000"]}}"#
+        )
+    };
+    for room in [0, 1, 20, 100] {
+        let (mut miner, pool) = mining();
+        pool.write_room(Some(room));
+        assert_eq!(poll_once(miner.send_submit(share(1))), None);
+        pool.write_room(None);
+        now(miner.send_submit(share(2))).unwrap();
+        assert_eq!(
+            pool.received(),
+            [line(4, "00000001"), line(5, "00000002")],
+            "{room}"
+        );
+        pool.sends(r#"{"id":4,"result":true,"error":null}"#);
+        assert!(matches!(next(&mut miner), Ok(Some(Message::Share { .. }))));
+    }
+}
+
+/// The request is 62 bytes and needs one more for the end of the line.
+#[test]
+fn a_request_that_does_not_fit_the_buffer_is_an_error() {
+    let connect = |identifier: &str| {
+        let pool = Pool::default();
+        let mut miner = Client::<_, 128, 62>::new(pool.clone());
+        now(miner.send_configure(no_extensions())).unwrap();
+        pool.sends(r#"{"id":1,"result":{},"error":null}"#);
+        assert_eq!(next(&mut miner), Ok(Some(Message::Configured)));
+        pool.received();
+        let result = now(miner.send_connect(Some(identifier.try_into().unwrap())));
+        (result, pool.received().len())
+    };
+    assert_eq!(connect("test-1234567"), (Err(Error::JsonBufferFull), 0));
+    assert_eq!(connect("test-123456"), (Ok(()), 1));
+}

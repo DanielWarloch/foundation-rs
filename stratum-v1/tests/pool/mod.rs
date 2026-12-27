@@ -176,6 +176,15 @@ pub fn extensions() -> Extensions {
     }
 }
 
+pub fn no_extensions() -> Extensions {
+    Extensions {
+        version_rolling: None,
+        minimum_difficulty: None,
+        subscribe_extranonce: None,
+        info: None,
+    }
+}
+
 pub const CONFIGURED: &str =
     r#"{"id":1,"result":{"version-rolling":true,"version-rolling.mask":"1fffe000"},"error":null}"#;
 pub const SUBSCRIBED: &str =
