@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::json::{unescape, Nth};
+use super::response::{decode_extranonces, ConnectResp};
 use crate::limits::{check_exact, JOB_ID_MAX, PREV_HASH_HEX_LEN};
 #[cfg(not(feature = "alloc"))]
 use crate::limits::{COINB1_MAX, COINB2_MAX};
@@ -43,6 +44,7 @@ pub enum Notification {
     SetVersionMask,
     Notify,
     SetDifficulty,
+    SetExtranonce,
 }
 
 pub(crate) fn parse_method(resp: &[u8]) -> Result<Notification> {
@@ -59,6 +61,7 @@ pub(crate) fn parse_method(resp: &[u8]) -> Result<Notification> {
         "mining.set_version_mask" => Ok(Notification::SetVersionMask),
         "mining.notify" => Ok(Notification::Notify),
         "mining.set_difficulty" => Ok(Notification::SetDifficulty),
+        "mining.set_extranonce" => Ok(Notification::SetExtranonce),
         _ => Err(Error::UnknownNotification),
     }
 }
@@ -70,6 +73,15 @@ pub(crate) fn parse_set_version_mask(resp: &[u8]) -> Result<u32> {
         .ok_or(Error::RpcBadRequest)?;
     let mask = params.pop().ok_or(Error::VecEmpty)?;
     Ok(u32::from_be_bytes(hex_decode_array(mask.as_bytes())?))
+}
+
+pub(crate) fn parse_set_extranonce(resp: &[u8]) -> Result<ConnectResp> {
+    let (extranonce1, extranonce2_size) =
+        serde_json_core::from_slice::<Params<(&str, usize)>>(resp)?
+            .0
+            .params
+            .ok_or(Error::RpcBadRequest)?;
+    decode_extranonces(extranonce1, extranonce2_size)
 }
 
 /// Decode the hex of a `mining.notify` field into `dst`.
@@ -250,6 +262,29 @@ mod tests {
             parse_set_version_mask(resp),
             Err(Error::HexError(faster_hex::Error::OddLength))
         );
+    }
+
+    #[test]
+    fn test_parse_set_extranonce() {
+        let parse = |params: &str| {
+            parse_set_extranonce(
+                std::format!(r#"{{"method":"mining.set_extranonce","params":{params}}}"#)
+                    .as_bytes(),
+            )
+        };
+        assert_eq!(
+            parse(r#"["08000002",4]"#),
+            Ok(ConnectResp {
+                extranonce1: hvec!(u8, 8, [0x08, 0x00, 0x00, 0x02]),
+                extranonce2_size: 4,
+            })
+        );
+        for params in ["[]", "null", r#"["08"]"#, r#"["080",4]"#, r#"["08",9]"#] {
+            assert!(parse(params).is_err(), "{params}");
+        }
+        // No panic, and no more memory than the frame has.
+        let long = std::format!(r#"["{}",4]"#, "00".repeat(9));
+        assert_eq!(parse(&long).is_ok(), cfg!(feature = "alloc"));
     }
 
     #[test]

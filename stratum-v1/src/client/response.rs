@@ -320,6 +320,35 @@ pub struct ConnectResp {
     pub extranonce2_size: usize,
 }
 
+/// Check and decode the two values that make the extranonces: extranonce1 in hex,
+/// and the size of extranonce2 in bytes.
+pub(super) fn decode_extranonces(
+    extranonce1_hex: &str,
+    extranonce2_size: usize,
+) -> Result<ConnectResp> {
+    // The pool picks this count and it later sizes the extranonce2 buffer.
+    check_max(
+        Field::Extranonce2Size,
+        extranonce2_size,
+        EXTRANONCE2_SIZE_MAX,
+    )?;
+
+    Ok(ConnectResp {
+        extranonce1: {
+            #[cfg(feature = "alloc")]
+            let mut v = vec![0; extranonce1_hex.len() / 2];
+            #[cfg(not(feature = "alloc"))]
+            let mut v = Vec::new();
+            #[cfg(not(feature = "alloc"))]
+            v.resize(extranonce1_hex.len() / 2, 0)
+                .map_err(|_| Error::VecFull)?;
+            hex_decode(extranonce1_hex.as_bytes(), v.as_mut_slice())?;
+            v
+        },
+        extranonce2_size,
+    })
+}
+
 pub(crate) fn parse_connect(resp: &[u8]) -> Result<ConnectResp> {
     #[derive(Debug, Deserialize)]
     struct ConnectRespRaw(
@@ -332,31 +361,8 @@ pub(crate) fn parse_connect(resp: &[u8]) -> Result<ConnectResp> {
         usize,
     );
 
-    impl TryFrom<ConnectRespRaw> for ConnectResp {
-        type Error = Error;
-
-        fn try_from(raw: ConnectRespRaw) -> Result<Self> {
-            // The pool picks this count and it later sizes the extranonce2 buffer.
-            check_max(Field::Extranonce2Size, raw.2, EXTRANONCE2_SIZE_MAX)?;
-
-            Ok(Self {
-                extranonce1: {
-                    #[cfg(feature = "alloc")]
-                    // v.resize(raw.1.len() / 2, 0);
-                    let mut v = vec![0; raw.1.len() / 2];
-                    #[cfg(not(feature = "alloc"))]
-                    let mut v = Vec::new();
-                    #[cfg(not(feature = "alloc"))]
-                    v.resize(raw.1.len() / 2, 0).map_err(|_| Error::VecFull)?;
-                    hex_decode(raw.1.as_bytes(), v.as_mut_slice())?;
-                    v
-                },
-                extranonce2_size: raw.2,
-            })
-        }
-    }
-
-    parse_response::<ConnectRespRaw>(resp)?.try_into()
+    let raw: ConnectRespRaw = parse_response(resp)?;
+    decode_extranonces(&raw.1, raw.2)
 }
 
 /// The answer to a request that is either granted or not. Only `true` grants it:

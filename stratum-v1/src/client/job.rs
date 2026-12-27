@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::notification::Work;
+use super::response::ConnectResp;
 use crate::limits::{check_max, EXTRANONCE2_SIZE_MAX};
 #[cfg(not(feature = "alloc"))]
 use crate::limits::{COINB1_MAX, COINB2_MAX};
@@ -59,6 +60,8 @@ pub(crate) struct JobCreator {
     version_bits: u32,
     extranonce1: tvec!(u8, 8),
     extranonce2_size: usize,
+    /// From `mining.set_extranonce`, for the next work.
+    next_extranonces: Option<ConnectResp>,
     pub(crate) extranonce2_rolling: bool,
     extranonce2: tvec!(u8, 8),
     pub(crate) ntime_rolling: bool,
@@ -94,7 +97,16 @@ impl JobCreator {
         Ok(())
     }
 
+    /// Take the extranonces for the work that comes next: the pool still expects
+    /// the old ones in the shares of the current work.
+    pub(crate) fn set_next_extranonces(&mut self, extranonces: ConnectResp) {
+        self.next_extranonces = Some(extranonces);
+    }
+
     pub(crate) fn set_work(&mut self, work: Work) -> Result<()> {
+        if let Some(next) = self.next_extranonces.take() {
+            self.set_extranonces(next.extranonce1, next.extranonce2_size)?;
+        }
         self.last_work = Some(work);
         self.version_bits = 0;
         #[cfg(feature = "alloc")]

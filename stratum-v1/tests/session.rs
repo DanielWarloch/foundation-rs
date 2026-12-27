@@ -557,6 +557,30 @@ fn software_version_rolling_with_odd_masks() {
     }
 }
 
+/// Without the new extranonce1 the pool would refuse every share from here on.
+#[test]
+fn a_new_extranonce_counts_from_the_next_job() {
+    let (mut miner, pool) = mining();
+    pool.sends(&block_100000("a", true));
+    assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+    let before = now(miner.roll_job()).unwrap();
+
+    pool.sends(r#"{"id":null,"method":"mining.set_extranonce","params":["02",2]}"#);
+    assert_eq!(next(&mut miner), Ok(None));
+    assert_eq!(now(miner.roll_job()).unwrap(), before);
+    assert_eq!(miner.extranonce1(), [8, 0, 0, 2]);
+
+    pool.sends(&block_100000("b", true));
+    assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+    let after = now(miner.roll_job()).unwrap();
+    assert_eq!(after.extranonce2[..], [0, 0]);
+    assert_ne!(after.header.merkle_root, before.header.merkle_root);
+    assert_eq!(
+        (miner.extranonce1(), miner.extranonce2_size()),
+        (&[2][..], 2)
+    );
+}
+
 // ----- sending -----
 
 /// A connection with a buffer of its own holds a request back until it is flushed.

@@ -189,7 +189,9 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
 
     /// The extranonce1 assigned by the pool in the `mining.subscribe` response.
     ///
-    /// Empty until [`Message::Connected`] has been reported.
+    /// Empty until [`Message::Connected`] has been reported. When the pool sends
+    /// `mining.set_extranonce`, this one and the size of extranonce2 change with
+    /// the next [`Message::Work`].
     pub fn extranonce1(&self) -> &[u8] {
         self.job_creator.extranonce1()
     }
@@ -425,6 +427,11 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                         let diff = consume!(notification::parse_set_difficulty(line));
                         msg = Some(Message::Difficulty(diff));
                         info!("Set Difficulty: {}", diff);
+                    }
+                    Ok(Notification::SetExtranonce) => {
+                        let extranonces = consume!(notification::parse_set_extranonce(line));
+                        self.job_creator.set_next_extranonces(extranonces);
+                        info!("New extranonces from the next work on");
                     }
                     Ok(Notification::Notify) => {
                         let work = consume!(notification::parse_notify(line));

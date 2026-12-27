@@ -22,8 +22,8 @@ The client is transport-agnostic: it drives anything that implements
 - Session setup: `mining.configure` (version rolling, minimum difficulty,
   extranonce subscription, info), `mining.subscribe`, `mining.authorize` and,
   optionally, `mining.suggest_difficulty`.
-- Notifications: `mining.notify`, `mining.set_difficulty` and
-  `mining.set_version_mask`.
+- Notifications: `mining.notify`, `mining.set_difficulty`,
+  `mining.set_version_mask` and `mining.set_extranonce`.
 - Job creation: `Client::roll_job` builds a `Job` (a block header plus the
   extranonce2 it used) from the current work, rolling the version, the
   extranonce2 and the ntime in software as enabled.
