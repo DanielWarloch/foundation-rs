@@ -322,15 +322,20 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                 warn!("Dropping a frame with too many arrays and objects");
                 fail!(e);
             }
-            // Replies to authorize and submit can echo the user back, so they are
-            // classified like the requests before anything is logged.
+            // Replies to authorize and submit can echo the user back, so nothing is
+            // logged that could be one: a second reply to the same request, or one
+            // without a usable id, cannot be told from the others.
             let parsed_id = response::parse_id(line);
             let inbound = match &parsed_id {
                 Ok(Some(id)) => match self.reqs.get(id) {
-                    Some(ReqKind::Authorize) | Some(ReqKind::Submit) => Sensitivity::Secret,
-                    _ => Sensitivity::Public,
+                    Some(ReqKind::Configure) | Some(ReqKind::Connect) => Sensitivity::Public,
+                    _ => Sensitivity::Secret,
                 },
-                _ => Sensitivity::Public,
+                Ok(None) => match notification::parse_method(line) {
+                    Ok(_) | Err(Error::UnknownNotification) => Sensitivity::Public,
+                    Err(_) => Sensitivity::Secret,
+                },
+                Err(_) => Sensitivity::Secret,
             };
             debug!("<< {}", inbound.loggable(line));
             debug!("{} requests without an answer", self.reqs.len());

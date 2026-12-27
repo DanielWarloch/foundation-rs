@@ -4,8 +4,8 @@
 //! Keeps pool credentials out of the log. Frames are classified before a logging
 //! macro sees them, so this holds for both backends and at every level.
 
-/// Written in place of a frame that carries credentials.
-pub(crate) const REDACTED: &str = "<redacted: carries credentials>";
+/// Written in place of a frame that carries credentials, or may do so.
+pub(crate) const REDACTED: &str = "<redacted: can carry credentials>";
 
 /// Written in place of a frame that is not valid UTF-8.
 pub(crate) const INVALID_UTF8: &str = "Invalid UTF-8";
@@ -15,8 +15,8 @@ pub(crate) const INVALID_UTF8: &str = "Invalid UTF-8";
 pub(crate) enum Sensitivity {
     /// Carries no pool credential.
     Public,
-    /// `mining.authorize`, `mining.submit`, or a reply to either: pools echo the
-    /// submitted user back in error details.
+    /// `mining.authorize`, `mining.submit`, or what may be a reply to either: pools
+    /// echo the submitted user back in error details.
     Secret,
 }
 
