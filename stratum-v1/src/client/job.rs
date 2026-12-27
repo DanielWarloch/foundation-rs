@@ -54,9 +54,9 @@ impl defmt::Format for Job {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub(crate) struct JobCreator {
     last_work: Option<Work>,
-    version_mask: i32,
+    version_mask: u32,
     pub(crate) version_rolling: bool,
-    version_bits: u16,
+    version_bits: u32,
     extranonce1: tvec!(u8, 8),
     extranonce2_size: usize,
     pub(crate) extranonce2_rolling: bool,
@@ -67,7 +67,7 @@ pub(crate) struct JobCreator {
 
 impl JobCreator {
     pub(crate) fn set_version_mask(&mut self, mask: u32) {
-        self.version_mask = mask as i32;
+        self.version_mask = mask;
     }
 
     pub(crate) fn set_extranonces(
@@ -162,14 +162,13 @@ impl JobCreator {
 
     pub(crate) fn roll(&mut self) -> Result<Job> {
         let work = self.last_work.as_ref().ok_or(Error::NoWork)?;
-        // A zero mask means the pool grants no rollable bits. Taking the
-        // rolling branch would shift by `0i32.trailing_zeros()`, i.e. 32, which
-        // is an overflowing shift.
-        let rolled_version = if self.version_rolling && self.version_mask != 0 {
-            self.version_bits = self.version_bits.wrapping_add(1);
-            (work.version & !self.version_mask)
-                | (((self.version_bits as i32) << self.version_mask.trailing_zeros())
-                    & self.version_mask)
+        let rolled_version = if self.version_rolling {
+            // Counts through the bits of the mask, wherever they are: subtracting
+            // the mask adds one to the lowest of them, and carries over the gaps
+            // between them. With a zero mask there is nothing to count.
+            self.version_bits =
+                self.version_bits.wrapping_sub(self.version_mask) & self.version_mask;
+            (work.version & !self.version_mask as i32) | self.version_bits as i32
         } else {
             work.version
         };
@@ -367,7 +366,7 @@ mod tests {
     }
 
     /// `mining.set_version_mask` with a zero mask grants no rollable bits.
-    /// Rolling anyway would shift by `0i32.trailing_zeros()`, i.e. 32.
+    /// Rolling anyway used to shift by `0i32.trailing_zeros()`, i.e. 32.
     #[test]
     fn test_roll_zero_version_mask() {
         let mut job_creator = JobCreator::default();

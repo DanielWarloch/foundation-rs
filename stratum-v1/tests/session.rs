@@ -530,6 +530,33 @@ fn software_version_rolling_uses_the_granted_bits() {
     assert_eq!(versions, [0x2001, 0x4001, 0x6001]);
 }
 
+/// Every version is a new one, also when the bits are not in one row.
+#[test]
+fn software_version_rolling_with_odd_masks() {
+    for (mask, count) in [
+        ("00000000", 1),
+        ("0000a000", 4),
+        ("80000000", 2),
+        ("ffffffff", 100_000),
+    ] {
+        let (mut miner, pool) = mining();
+        miner.enable_software_rolling(true, false, false);
+        pool.sends(&format!(
+            r#"{{"id":null,"method":"mining.set_version_mask","params":["{mask}"]}}"#
+        ));
+        pool.sends(&block_100000("a", true));
+        assert!(matches!(
+            next(&mut miner),
+            Ok(Some(Message::VersionMask(_)))
+        ));
+        assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+        let versions: std::collections::BTreeSet<i32> = (0..count)
+            .map(|_| now(miner.roll_job()).unwrap().header.version)
+            .collect();
+        assert_eq!(versions.len(), count, "{mask}");
+    }
+}
+
 // ----- sending -----
 
 /// A connection with a buffer of its own holds a request back until it is flushed.
