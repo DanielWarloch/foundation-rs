@@ -137,6 +137,13 @@ impl JobCreator {
     pub(crate) fn set_work(&mut self, work: Work) -> Result<()> {
         if let Some(next) = self.next_extranonces.take() {
             self.set_extranonces(next.extranonce1, next.extranonce2_size)?;
+        } else if let Some(last) = &mut self.last_work {
+            // The pool sent the same job again. Starting over would make the same
+            // headers once more, and every share found again is a duplicate.
+            last.clean_jobs = work.clean_jobs;
+            if *last == work {
+                return Ok(());
+            }
         }
         self.last_work = Some(work);
         self.version_bits = 0;
@@ -363,6 +370,7 @@ mod tests {
                 }
             })
         );
+        let job_id = hstring!(32, "1235");
         job_creator
             .set_work(Work {
                 job_id: job_id.clone(),

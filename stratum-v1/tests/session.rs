@@ -656,6 +656,44 @@ fn block_100000_is_rebuilt() {
     assert_eq!(hash[..8], [0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xba, 0x27]);
 }
 
+/// A job that the pool sends again goes on where it was. From the start, the miner
+/// would find its shares once more, and the pool refuses duplicates.
+#[test]
+fn the_same_job_again_does_not_start_over() {
+    let (mut miner, pool) = mining();
+    miner.enable_software_rolling(true, true, true);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut roll = |miner: &mut Miner| {
+        let job = now(miner.roll_job()).unwrap();
+        (
+            seen.insert(job.header.to_bytes()),
+            job.extranonce2[..].to_vec(),
+        )
+    };
+    for clean_jobs in [true, true, false, true] {
+        pool.sends(&block_100000("a", clean_jobs));
+        assert_eq!(next(&mut miner), Ok(Some(Message::Work { clean_jobs })));
+        assert_eq!(miner.work().unwrap().clean_jobs, clean_jobs);
+        for _ in 0..3 {
+            assert!(roll(&mut miner).0);
+        }
+    }
+    // Another job does, and so does the same one with another extranonce1.
+    pool.sends(&block_100000("b", false));
+    assert_eq!(
+        next(&mut miner),
+        Ok(Some(Message::Work { clean_jobs: false }))
+    );
+    assert_eq!(roll(&mut miner).1, [0, 0, 0, 1]);
+    pool.sends(r#"{"id":null,"method":"mining.set_extranonce","params":["02",2]}"#);
+    pool.sends(&block_100000("b", false));
+    assert_eq!(
+        next(&mut miner),
+        Ok(Some(Message::Work { clean_jobs: false }))
+    );
+    assert_eq!(roll(&mut miner).1, [0, 1]);
+}
+
 /// PHP pools write `/` as `\/`. The pool must get back the id it meant.
 #[test]
 fn an_escaped_job_id_goes_back_as_it_was_meant() {
