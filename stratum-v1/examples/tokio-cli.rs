@@ -8,7 +8,7 @@ use stratum_v1::{Client, Extensions, Message, Share, VersionRolling};
 #[cfg(not(feature = "alloc"))]
 use heapless::{String, Vec};
 use inquire::Select;
-use log::error;
+use log::{error, info};
 #[cfg(not(feature = "alloc"))]
 use std::str::FromStr;
 use std::{
@@ -154,6 +154,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Some(Message::Work { clean_jobs: _ }) => {
                         // TODO on clean_jobs, clean the job queue and immediately start hashing a new job
+                    }
+                    Some(Message::ShowMessage(text)) => {
+                        info!("The pool says: {}", text);
+                    }
+                    Some(Message::Reconnect { .. }) => {
+                        // TODO connect again once the pool closes the connection
                     }
                     None => {}
                 },

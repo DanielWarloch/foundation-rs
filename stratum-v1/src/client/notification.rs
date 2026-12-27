@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: © 2024 Foundation Devices, Inc. <hello@foundation.xyz>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::json::{unescape, Nth};
+use super::json::{text, unescape, Nth};
 use super::response::{decode_extranonces, ConnectResp};
+use super::Message;
 use crate::limits::{check_exact, JOB_ID_MAX, PREV_HASH_HEX_LEN};
 #[cfg(not(feature = "alloc"))]
 use crate::limits::{COINB1_MAX, COINB2_MAX};
 use crate::{Error, Field, Result};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+use core::str::FromStr;
 use faster_hex::{hex_decode, hex_decode_array};
 #[cfg(not(feature = "alloc"))]
 use heapless::Vec;
@@ -45,6 +47,8 @@ pub enum Notification {
     Notify,
     SetDifficulty,
     SetExtranonce,
+    ShowMessage,
+    Reconnect,
 }
 
 pub(crate) fn parse_method(resp: &[u8]) -> Result<Notification> {
@@ -62,6 +66,8 @@ pub(crate) fn parse_method(resp: &[u8]) -> Result<Notification> {
         "mining.notify" => Ok(Notification::Notify),
         "mining.set_difficulty" => Ok(Notification::SetDifficulty),
         "mining.set_extranonce" => Ok(Notification::SetExtranonce),
+        "client.show_message" => Ok(Notification::ShowMessage),
+        "client.reconnect" => Ok(Notification::Reconnect),
         _ => Err(Error::UnknownNotification),
     }
 }
@@ -82,6 +88,46 @@ pub(crate) fn parse_set_extranonce(resp: &[u8]) -> Result<ConnectResp> {
             .params
             .ok_or(Error::RpcBadRequest)?;
     decode_extranonces(extranonce1, extranonce2_size)
+}
+
+/// Parameter `N`, `None` if it is `null` or not there.
+fn parse_param<'a, T: Deserialize<'a>, const N: usize>(resp: &'a [u8]) -> Result<Option<T>> {
+    Ok(serde_json_core::from_slice::<Params<Nth<T, N>>>(resp)?
+        .0
+        .params
+        .and_then(|param| param.0))
+}
+
+/// `None` if there is no text to show.
+pub(crate) fn parse_show_message(resp: &[u8]) -> Result<Option<Message>> {
+    Ok(parse_param::<EscapedStr, 0>(resp)?
+        .map(text::<128>)
+        .filter(|text| !text.is_empty())
+        .map(Message::ShowMessage))
+}
+
+pub(crate) fn parse_reconnect(resp: &[u8]) -> Result<Message> {
+    /// Some pools write their numbers as strings.
+    fn number<'a, T: Deserialize<'a> + FromStr, const N: usize>(
+        resp: &'a [u8],
+    ) -> Result<Option<T>> {
+        match parse_param::<T, N>(resp) {
+            Err(e) => match parse_param::<&str, N>(resp) {
+                Ok(Some(number)) => number.parse().map(Some).map_err(|_| e),
+                _ => Err(e),
+            },
+            number => number,
+        }
+    }
+
+    Ok(Message::Reconnect {
+        host: parse_param::<EscapedStr, 0>(resp)?
+            .filter(|host| !host.0.is_empty())
+            .map(unescape::<64>)
+            .transpose()?,
+        port: number::<u16, 1>(resp)?,
+        wait: number::<u32, 2>(resp)?.unwrap_or(0),
+    })
 }
 
 /// Decode the hex of a `mining.notify` field into `dst`.

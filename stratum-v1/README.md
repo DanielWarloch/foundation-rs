@@ -23,7 +23,9 @@ The client is transport-agnostic: it drives anything that implements
   extranonce subscription, info), `mining.subscribe`, `mining.authorize` and,
   optionally, `mining.suggest_difficulty`.
 - Notifications: `mining.notify`, `mining.set_difficulty`,
-  `mining.set_version_mask` and `mining.set_extranonce`.
+  `mining.set_version_mask`, `mining.set_extranonce`, `client.show_message` and
+  `client.reconnect`. The last one is only reported: whether to go to another
+  host is up to the caller.
 - Job creation: `Client::roll_job` builds a `Job` (a block header plus the
   extranonce2 it used) from the current work, rolling the version, the
   extranonce2 and the ntime in software as enabled.
@@ -75,6 +77,8 @@ loop {
         Ok(Some(Message::DifficultySuggestion { .. })) => { /* the pool answered a suggestion */ }
         Ok(Some(Message::VersionMask(_mask))) => { /* bits the miner may roll */ }
         Ok(Some(Message::Share { accepted, rejected })) => { /* update the counters */ }
+        Ok(Some(Message::ShowMessage(_text))) => { /* show it to the user */ }
+        Ok(Some(Message::Reconnect { .. })) => { /* the pool is about to close the connection */ }
         // Nothing complete was buffered yet.
         Ok(None) => { /* wait a little before polling again */ }
         // The transport failed or the pool closed the connection.

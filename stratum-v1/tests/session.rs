@@ -433,6 +433,80 @@ fn a_difficulty_that_is_none_is_an_error() {
     }
 }
 
+// ----- what the pool has to say -----
+
+#[test]
+fn messages_for_the_user() {
+    let (mut miner, pool) = mining();
+    pool.sends(
+        r#"{"id":null,"method":"client.show_message","params":["Maintenance\u0007 at 14:00"]}"#,
+    );
+    assert_eq!(
+        next(&mut miner),
+        Ok(Some(Message::ShowMessage(
+            "Maintenance at 14:00".try_into().unwrap()
+        )))
+    );
+    for nothing in ["[]", "null", r#"[""]"#, "[null]"] {
+        pool.sends(&format!(
+            r#"{{"id":null,"method":"client.show_message","params":{nothing}}}"#
+        ));
+        assert_eq!(next(&mut miner), Ok(None), "{nothing}");
+    }
+
+    pool.sends(&format!(
+        r#"{{"id":null,"method":"client.show_message","params":["{}"]}}"#,
+        "x".repeat(1000)
+    ));
+    let Ok(Some(Message::ShowMessage(text))) = next(&mut miner) else {
+        panic!("no message");
+    };
+    let len = if cfg!(feature = "alloc") { 1000 } else { 128 };
+    assert_eq!(text.len(), len);
+}
+
+#[test]
+fn requests_to_connect_again() {
+    let (mut miner, pool) = mining();
+    let mut reconnect = |params: &str| {
+        pool.sends(&format!(
+            r#"{{"id":null,"method":"client.reconnect"{params}}}"#
+        ));
+        next(&mut miner)
+    };
+    let expected = |host: Option<&str>, port, wait| {
+        Ok(Some(Message::Reconnect {
+            host: host.map(|h| h.try_into().unwrap()),
+            port,
+            wait,
+        }))
+    };
+    for same in [
+        "",
+        r#","params":null"#,
+        r#","params":[]"#,
+        r#","params":["",null]"#,
+    ] {
+        assert_eq!(reconnect(same), expected(None, None, 0), "{same}");
+    }
+    for params in [
+        r#"["eu.example.com",3333,10]"#,
+        r#"["eu.example.com","3333","10"]"#,
+        r#"["eu.example.com","3333",10,null]"#,
+    ] {
+        assert_eq!(
+            reconnect(&format!(r#","params":{params}"#)),
+            expected(Some("eu.example.com"), Some(3333), 10),
+            "{params}"
+        );
+    }
+    // A port that is none.
+    for port in ["99999", "-1", r#""x""#] {
+        let params = format!(r#","params":["eu.example.com",{port}]"#);
+        assert!(reconnect(&params).is_err(), "{port}");
+    }
+}
+
 // ----- jobs -----
 
 /// The job of a real block gives the header, and so the hash, of that block.

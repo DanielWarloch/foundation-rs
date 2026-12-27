@@ -120,6 +120,25 @@ pub enum Message {
     Work {
         clean_jobs: bool,
     },
+    /// The pool has a text for the user (`client.show_message`).
+    ///
+    /// Control characters are left out. In the `heapless` build a longer text is
+    /// cut.
+    ShowMessage(tstring!(128)),
+    /// The pool is about to close this connection and asks to come back
+    /// (`client.reconnect`). The client does nothing about it.
+    ///
+    /// Nothing proves that this comes from the pool, unless the connection is
+    /// encrypted. Whoever can send it can take over the hashrate of a miner that
+    /// goes to any `host` it is told.
+    Reconnect {
+        /// `None`: the same as now.
+        host: Option<tstring!(64)>,
+        /// `None`: the same as now.
+        port: Option<u16>,
+        /// Seconds to wait before connecting again.
+        wait: u32,
+    },
 }
 
 impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: usize>
@@ -432,6 +451,13 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                         let extranonces = consume!(notification::parse_set_extranonce(line));
                         self.job_creator.set_next_extranonces(extranonces);
                         info!("New extranonces from the next work on");
+                    }
+                    Ok(Notification::ShowMessage) => {
+                        msg = consume!(notification::parse_show_message(line));
+                    }
+                    Ok(Notification::Reconnect) => {
+                        msg = Some(consume!(notification::parse_reconnect(line)));
+                        info!("The pool asks to connect again");
                     }
                     Ok(Notification::Notify) => {
                         let work = consume!(notification::parse_notify(line));
