@@ -36,6 +36,7 @@ mod error;
 pub mod limits;
 
 pub use client::{
-    Client, Extensions, Info, Job, Message, RejectReason, Rejection, Share, VersionRolling, Work,
+    Client, Extensions, Header, Info, Job, Message, RejectReason, Rejection, Share, VersionRolling,
+    Work,
 };
 pub use error::{Error, Field, Result};

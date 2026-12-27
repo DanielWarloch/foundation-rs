@@ -520,18 +520,12 @@ fn block_100000_is_rebuilt() {
     assert_eq!(next(&mut miner), Ok(Some(Message::Connected)));
     assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
 
-    let job = (0..=u16::MAX)
+    let mut job = (0..=u16::MAX)
         .map(|_| now(miner.roll_job()).unwrap())
         .find(|job| job.extranonce2[..] == [0x06, 0x02])
         .unwrap();
-    let mut header = Vec::new();
-    header.extend(job.header.version.to_le_bytes());
-    header.extend(job.header.prev_blockhash.iter().rev());
-    header.extend(job.header.merkle_root);
-    header.extend(job.header.ntime.to_le_bytes());
-    header.extend(job.header.nbits.to_le_bytes());
-    header.extend(0x1057_2b0f_u32.to_le_bytes());
-    let mut hash = sha256d::Hash::hash(&header).to_byte_array();
+    job.header.nonce = 0x1057_2b0f;
+    let mut hash = sha256d::Hash::hash(&job.header.to_bytes()).to_byte_array();
     hash.reverse();
     assert_eq!(hash[..8], [0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xba, 0x27]);
 }

@@ -16,14 +16,33 @@ use bitcoin_hashes::sha256d::Hash as DHash;
 #[cfg(not(feature = "alloc"))]
 const COINBASE_MAX: usize = COINB1_MAX + 8 + EXTRANONCE2_SIZE_MAX + COINB2_MAX;
 
+/// A block header, complete but for the nonce that the miner has to find.
 #[derive(Debug, PartialEq)]
 pub struct Header {
     pub version: i32,
+    /// In the byte order of block explorers, with the zeros first: the reverse of
+    /// the one that is hashed.
     pub prev_blockhash: [u8; 32],
+    /// In the byte order that is hashed.
     pub merkle_root: [u8; 32],
     pub ntime: u32,
     pub nbits: u32,
     pub nonce: u32,
+}
+
+impl Header {
+    /// The 80 bytes that are hashed.
+    pub fn to_bytes(&self) -> [u8; 80] {
+        let mut bytes = [0; 80];
+        bytes[..4].copy_from_slice(&self.version.to_le_bytes());
+        bytes[4..36].copy_from_slice(&self.prev_blockhash);
+        bytes[4..36].reverse();
+        bytes[36..68].copy_from_slice(&self.merkle_root);
+        bytes[68..72].copy_from_slice(&self.ntime.to_le_bytes());
+        bytes[72..76].copy_from_slice(&self.nbits.to_le_bytes());
+        bytes[76..].copy_from_slice(&self.nonce.to_le_bytes());
+        bytes
+    }
 }
 
 #[derive(Debug, PartialEq)]

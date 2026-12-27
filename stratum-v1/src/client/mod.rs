@@ -11,8 +11,8 @@ mod response;
 
 use crate::limits::check_nesting;
 use crate::{Error, Result};
-pub use job::Job;
 use job::JobCreator;
+pub use job::{Header, Job};
 use notification::Notification;
 pub use notification::Work;
 use redact::Sensitivity;

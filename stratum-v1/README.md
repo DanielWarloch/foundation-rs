@@ -71,7 +71,7 @@ loop {
         Ok(Some(Message::Work { clean_jobs })) => {
             // On `clean_jobs`, drop the jobs built from earlier work.
             let job = client.roll_job().await?;
-            // Hash `job.header`, then `client.send_submit(..)` what is found.
+            // Hash `job.header.to_bytes()`, then `client.send_submit(..)` what is found.
         }
         Ok(Some(Message::Difficulty(_diff))) => { /* new share target */ }
         Ok(Some(Message::DifficultySuggestion { .. })) => { /* the pool answered a suggestion */ }
