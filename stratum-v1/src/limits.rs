@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Limits on peer-supplied values that are used to slice or resize a buffer,
-//! and on the nesting of a frame ([`NESTING_MAX`]).
+//! on the nesting of a frame ([`NESTING_MAX`]), and on the requests that the pool
+//! leaves without an answer ([`PENDING_REQUESTS_MAX`]).
 //!
 //! Everything else the pool sends is bounded by the field types in the
 //! `heapless` build, and only by the frame (at most `RX_BUF_SIZE`) with `alloc`.
@@ -50,6 +51,16 @@ pub const COINB1_MAX: usize = 144;
 ///
 /// [`Work::coinb2`]: crate::Work::coinb2
 pub const COINB2_MAX: usize = 512;
+
+/// Maximum number of requests that wait for their answer at the same time.
+///
+/// Some pools never answer a share, or only those they accept, and a session can
+/// last for months. When one more request is sent, the share that has waited the
+/// longest is forgotten: it is in no count then, and an answer that still comes is
+/// reported as [`Error::IdNotFound`].
+///
+/// The `heapless` build holds 16 of them, and with `alloc` it is 1024.
+pub const PENDING_REQUESTS_MAX: usize = if cfg!(feature = "alloc") { 1024 } else { 16 };
 
 /// Maximum number of arrays and objects in one frame from the pool.
 ///

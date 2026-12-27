@@ -9,7 +9,10 @@
 mod pool;
 
 use pool::*;
-use stratum_v1::{Client, Error, Extensions, Message, RejectReason, Share, VersionRolling};
+use stratum_v1::{
+    limits::PENDING_REQUESTS_MAX, Client, Error, Extensions, Message, RejectReason, Share,
+    VersionRolling,
+};
 
 const DIFFICULTY_512: &str = r#"{"id":null,"method":"mining.set_difficulty","params":[512]}"#;
 
@@ -481,6 +484,33 @@ fn answers_out_of_order() {
     assert_eq!(next(&mut miner), result(0, 1));
     assert_eq!(next(&mut miner), result(1, 1));
     assert_eq!(next(&mut miner), Err(Error::IdNotFound(4)));
+}
+
+/// Some pools never answer a share. That must neither keep the next ones from being
+/// sent, nor take more and more memory.
+#[test]
+fn shares_that_are_never_answered() {
+    let (mut miner, pool) = mining();
+    let sent = PENDING_REQUESTS_MAX as u32 + 5;
+    for nonce in 0..sent {
+        assert_eq!(now(miner.send_submit(share(nonce))), Ok(()), "{nonce}");
+    }
+    assert_eq!(pool.received().len(), sent as usize);
+    // Ids 4 to 8 made room for the others.
+    for id in [4, 8] {
+        pool.sends(&format!(r#"{{"id":{id},"result":true,"error":null}}"#));
+        assert_eq!(next(&mut miner), Err(Error::IdNotFound(id)));
+    }
+    for (accepted, id) in [(1, 9), (2, 3 + sent)] {
+        pool.sends(&format!(r#"{{"id":{id},"result":true,"error":null}}"#));
+        assert_eq!(
+            next(&mut miner),
+            Ok(Some(Message::Share {
+                accepted,
+                rejected: 0
+            }))
+        );
+    }
 }
 
 // ----- difficulty -----

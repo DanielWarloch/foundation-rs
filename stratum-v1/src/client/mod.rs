@@ -9,7 +9,7 @@ mod reject;
 mod request;
 mod response;
 
-use crate::limits::check_nesting;
+use crate::limits::{check_nesting, PENDING_REQUESTS_MAX};
 use crate::{Error, Result};
 use job::JobCreator;
 pub use job::{Header, Job};
@@ -47,7 +47,7 @@ pub struct Client<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const T
     #[cfg(feature = "alloc")]
     reqs: BTreeMap<u64, ReqKind>,
     #[cfg(not(feature = "alloc"))]
-    reqs: FnvIndexMap<u64, ReqKind, 16>,
+    reqs: FnvIndexMap<u64, ReqKind, PENDING_REQUESTS_MAX>,
     job_creator: JobCreator,
     /// The `minimum_difficulty` of the last [`Client::send_configure`].
     minimum_difficulty: Option<u32>,
@@ -333,10 +333,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                 _ => Sensitivity::Public,
             };
             debug!("<< {}", inbound.loggable(line));
-            // One line per request: the map itself has no `defmt::Format` impl.
-            for (id, kind) in &self.reqs {
-                debug!("unresponded req #{}: {:?}", id, kind);
-            }
+            debug!("{} requests without an answer", self.reqs.len());
             if let Some(id) = consume!(parsed_id) {
                 // it's a Response
                 #[cfg(feature = "suggest-difficulty-request")]
@@ -558,15 +555,26 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     }
 
     /// Take the next id for a request, and remember the request until its answer.
-    #[cfg(feature = "alloc")]
+    ///
+    /// See [`PENDING_REQUESTS_MAX`] for the answers that never come.
     fn prepare_req(&mut self, req_kind: ReqKind) -> Result<()> {
+        if self.reqs.len() >= PENDING_REQUESTS_MAX {
+            let shares = self
+                .reqs
+                .iter()
+                .filter(|(_, kind)| matches!(kind, ReqKind::Submit));
+            if let Some(oldest) = shares.map(|(id, _)| *id).min() {
+                #[cfg(feature = "alloc")]
+                self.reqs.remove(&oldest);
+                #[cfg(not(feature = "alloc"))]
+                self.reqs.swap_remove(&oldest);
+                debug!("Share #{} was never answered", oldest);
+            }
+        }
         self.req_id += 1;
+        #[cfg(feature = "alloc")]
         self.reqs.insert(self.req_id, req_kind);
-        Ok(())
-    }
-    #[cfg(not(feature = "alloc"))]
-    fn prepare_req(&mut self, req_kind: ReqKind) -> Result<()> {
-        self.req_id += 1;
+        #[cfg(not(feature = "alloc"))]
         self.reqs
             .insert(self.req_id, req_kind)
             .map_err(|_| Error::MapFull)?;
@@ -761,6 +769,11 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     /// nonce: a 32-bits unsigned integer with the share's nOnce.
     ///
     /// version_bits: an optional 32-bits unsigned integer with the share's version_bits.
+    ///
+    /// ## Answer
+    ///
+    /// [`Client::poll_message`] reports [`Message::Share`]. Some pools never answer;
+    /// see [`PENDING_REQUESTS_MAX`].
     ///
     pub async fn send_submit(&mut self, share: Share) -> Result<()> {
         if !self.authorized {
