@@ -49,6 +49,8 @@ pub struct Client<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const T
     #[cfg(not(feature = "alloc"))]
     reqs: FnvIndexMap<u64, ReqKind, 16>,
     job_creator: JobCreator,
+    /// The `minimum_difficulty` of the last [`Client::send_configure`].
+    minimum_difficulty: Option<u32>,
     configuration: Option<Extensions>,
     shares_accepted: u64,
     shares_rejected: u64,
@@ -157,6 +159,7 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             #[cfg(not(feature = "alloc"))]
             reqs: FnvIndexMap::new(),
             job_creator: JobCreator::default(),
+            minimum_difficulty: None,
             configuration: None,
             shares_accepted: 0,
             shares_rejected: 0,
@@ -192,8 +195,8 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     /// What the pool granted of the extensions sent with [`Client::send_configure`].
     ///
     /// `None` until [`Message::Configured`] has been reported. An extension that
-    /// the pool refused is `None` in there. So is `minimum_difficulty` when the
-    /// pool granted it without repeating the value.
+    /// the pool refused is `None` in there. `minimum_difficulty` is the one that was
+    /// asked for when the pool granted it without repeating the value.
     pub fn configuration(&self) -> Option<&Extensions> {
         self.configuration.as_ref()
     }
@@ -358,7 +361,8 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                 let req = self.reqs.swap_remove(&id);
                 match req {
                     Some(ReqKind::Configure) => {
-                        let configuration = response::parse_configure(line);
+                        let configuration =
+                            response::parse_configure(line, self.minimum_difficulty);
                         if let Err(Error::Pool { .. }) = configuration {
                             // The pool does not know `mining.configure`. It can still
                             // be used, without extensions, if the caller wants that.
@@ -626,9 +630,11 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             return Err(Error::AlreadyConfigured);
         }
         self.finish_send().await?;
+        let minimum_difficulty = exts.minimum_difficulty;
         let n = request::configure(self.req_id + 1, exts, self.tx_buf.as_mut_slice())?;
         let n = self.terminate(n)?;
         self.prepare_req(ReqKind::Configure)?;
+        self.minimum_difficulty = minimum_difficulty;
         debug!("Send Configure: {} bytes, id = {}", n, self.req_id);
         self.send(n, Sensitivity::Public).await
     }

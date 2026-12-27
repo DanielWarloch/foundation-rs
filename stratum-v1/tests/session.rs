@@ -263,25 +263,44 @@ fn what_the_pool_granted() {
         Some(0x00ff_e000)
     );
     assert_eq!(granted.minimum_difficulty, None);
+
+    let (mut miner, pool) = configuring();
+    pool.sends(r#"{"id":1,"result":{"minimum-difficulty":true},"error":null}"#);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Configured)));
+    // The one that was asked for.
+    let granted = miner.configuration().unwrap();
+    assert_eq!(granted.minimum_difficulty, Some(256));
+    assert_eq!(granted.version_rolling, None);
 }
 
 /// The reason is passed on, and a pool that does not know `mining.configure` can
 /// still be used without extensions.
 #[test]
 fn a_pool_without_mining_configure() {
-    let (mut miner, pool) = configuring();
-    pool.sends(r#"{"id":1,"result":null,"error":[-3,"Method not found",null]}"#);
-    assert_eq!(
-        next(&mut miner),
-        Err(Error::Pool {
-            code: -3,
-            message: "Method not found".try_into().unwrap(),
-            detail: None
-        })
-    );
-    now(miner.send_connect(None)).unwrap();
-    pool.sends(SUBSCRIBED);
-    assert_eq!(next(&mut miner), Ok(Some(Message::Connected)));
+    for (answer, code, message) in [
+        (
+            r#""result":null,"error":[-3,"Method not found",null]"#,
+            -3,
+            "Method not found",
+        ),
+        (r#""result":false,"error":null"#, -1, ""),
+        (r#""result":null,"error":null"#, -1, ""),
+    ] {
+        let (mut miner, pool) = configuring();
+        pool.sends(&format!(r#"{{"id":1,{answer}}}"#));
+        assert_eq!(
+            next(&mut miner),
+            Err(Error::Pool {
+                code,
+                message: message.try_into().unwrap(),
+                detail: None
+            }),
+            "{answer}"
+        );
+        now(miner.send_connect(None)).unwrap();
+        pool.sends(SUBSCRIBED);
+        assert_eq!(next(&mut miner), Ok(Some(Message::Connected)), "{answer}");
+    }
 }
 
 #[test]

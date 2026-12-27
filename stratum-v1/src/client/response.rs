@@ -240,75 +240,78 @@ fn parse_response<'a, R: Deserialize<'a>>(resp: &'a [u8]) -> Result<R> {
     }
 }
 
-pub(crate) fn parse_configure(resp: &[u8]) -> Result<Extensions> {
-    #[derive(Debug, Deserialize)]
-    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-    pub struct ConfigureRespRaw {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "version-rolling.mask")]
-        pub version_rolling_mask: Option<tstring!(8)>,
+/// What the pool granted. `minimum_difficulty` is the one that was asked for: BIP 310
+/// lets the pool grant it without repeating the value.
+pub(crate) fn parse_configure(resp: &[u8], minimum_difficulty: Option<u32>) -> Result<Extensions> {
+    #[derive(Deserialize)]
+    struct Object {}
 
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "version-rolling.min-bit-count")]
-        pub version_rolling_min_bit_count: Option<u8>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "minimum-difficulty.value")]
-        pub minimum_difficulty_value: Option<u32>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "info.connection-url")]
-        pub info_connection_url: Option<tstring!(32)>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "info.hw-version")]
-        pub info_hw_version: Option<tstring!(32)>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "info.sw-version")]
-        pub info_sw_version: Option<tstring!(32)>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "info.hw-id")]
-        pub info_hw_id: Option<tstring!(32)>,
+    match parse_response::<Object>(resp) {
+        Ok(Object {}) => {}
+        // `false` or `null`, without a reason.
+        Err(Error::JsonError(_)) if parse_answer(resp) == Ok(false) => {
+            return Err(Error::Pool {
+                code: -1,
+                message: Default::default(),
+                detail: None,
+            })
+        }
+        Err(e) => return Err(e),
     }
 
-    /// Whether the pool granted an extension. BIP 310 lets it answer with `true`,
-    /// with `false`, or with a text that tells what is wrong. The text cannot be
-    /// read along with the other values, which have one type each.
-    macro_rules! granted {
-        ($extension:literal) => {{
+    // Every value is read on its own. Pools write them in other types than BIP 310
+    // has, and one that cannot be read must not cost the others, nor the session.
+    macro_rules! value {
+        ($key:literal, $type:ty) => {{
             #[derive(Deserialize)]
-            struct Extension {
-                #[serde(rename = $extension)]
-                granted: bool,
+            struct Value<T> {
+                #[serde(rename = $key)]
+                value: Option<T>,
             }
-            matches!(
-                parse_response::<Extension>(resp),
-                Ok(Extension { granted: true })
-            )
+            parse_response::<Value<$type>>(resp).map(|value| value.value)
         }};
     }
+    // An extension is granted with `true`, and refused with `false` or with a text
+    // that tells what is wrong.
+    macro_rules! granted {
+        ($extension:literal) => {
+            value!($extension, bool) == Ok(Some(true))
+        };
+    }
+    macro_rules! info {
+        ($key:literal) => {
+            value!($key, EscapedStr).ok().flatten().map(text::<32>)
+        };
+    }
 
-    let raw: ConfigureRespRaw = parse_response(resp)?;
-    let mask = match raw.version_rolling_mask {
-        Some(mask) => Some(u32::from_be_bytes(hex_decode_array(mask.as_bytes())?)),
-        None => None,
-    };
     Ok(Extensions {
-        version_rolling: granted!("version-rolling").then_some(VersionRolling {
-            mask,
-            min_bit_count: raw.version_rolling_min_bit_count,
-        }),
-        minimum_difficulty: raw
-            .minimum_difficulty_value
-            .filter(|_| granted!("minimum-difficulty")),
+        version_rolling: if granted!("version-rolling") {
+            Some(VersionRolling {
+                // The one value that has to be right: with other bits than the pool
+                // means, it refuses every share.
+                mask: match value!("version-rolling.mask", &str)? {
+                    Some(mask) => Some(u32::from_be_bytes(hex_decode_array(mask.as_bytes())?)),
+                    None => None,
+                },
+                min_bit_count: value!("version-rolling.min-bit-count", u8).unwrap_or(None),
+            })
+        } else {
+            None
+        },
+        minimum_difficulty: if granted!("minimum-difficulty") {
+            match value!("minimum-difficulty.value", u32) {
+                Ok(value) => value.or(minimum_difficulty),
+                Err(_) => None,
+            }
+        } else {
+            None
+        },
         subscribe_extranonce: granted!("subscribe-extranonce").then_some(()),
-        info: granted!("info").then_some(Info {
-            connection_url: raw.info_connection_url,
-            hw_version: raw.info_hw_version,
-            sw_version: raw.info_sw_version,
-            hw_id: raw.info_hw_id,
+        info: granted!("info").then(|| Info {
+            connection_url: info!("info.connection-url"),
+            hw_version: info!("info.hw-version"),
+            sw_version: info!("info.sw-version"),
+            hw_id: info!("info.hw-id"),
         }),
     })
 }
@@ -463,13 +466,13 @@ mod tests {
     fn test_parse_configure() {
         let resp = br#"{"error": null,"id": 1,"result": {"version-rolling": true,"version-rolling.mask": "18000000","minimum-difficulty": true}}"#;
         assert_eq!(
-            parse_configure(resp),
+            parse_configure(resp, Some(256)),
             Ok(Extensions {
                 version_rolling: Some(VersionRolling {
                     mask: Some(0x1800_0000),
                     min_bit_count: None
                 }),
-                minimum_difficulty: None,
+                minimum_difficulty: Some(256),
                 subscribe_extranonce: None,
                 info: None,
             })
@@ -485,7 +488,7 @@ mod tests {
                 r#"{{"id":1,"error":null,"result":{{"version-rolling":{refused},"version-rolling.mask":"1fffe000","minimum-difficulty":true,"minimum-difficulty.value":512,"subscribe-extranonce":{refused},"info":{refused}}}}}"#
             );
             assert_eq!(
-                parse_configure(resp.as_bytes()),
+                parse_configure(resp.as_bytes(), None),
                 Ok(Extensions {
                     version_rolling: None,
                     minimum_difficulty: Some(512),
@@ -498,7 +501,7 @@ mod tests {
         // The other way round.
         let resp = br#"{"id":1,"error":null,"result":{"minimum-difficulty":"no","version-rolling":true,"version-rolling.mask":"1fffe000","subscribe-extranonce":true}}"#;
         assert_eq!(
-            parse_configure(resp),
+            parse_configure(resp, Some(256)),
             Ok(Extensions {
                 version_rolling: Some(VersionRolling {
                     mask: Some(0x1fff_e000),
@@ -509,6 +512,103 @@ mod tests {
                 info: None,
             })
         );
+    }
+
+    /// A value of no use to the client, or of an extension that is refused, used to
+    /// make the whole response unreadable. The login ended there.
+    #[test]
+    fn test_configure_values_in_other_types() {
+        let parse = |result: &str| {
+            let resp = std::format!(r#"{{"id":1,"result":{{{result}}},"error":null}}"#);
+            parse_configure(resp.as_bytes(), Some(256))
+        };
+        for values in [
+            r#""version-rolling.min-bit-count":"00000002""#,
+            r#""version-rolling.min-bit-count":300"#,
+            r#""version-rolling.min-bit-count":null"#,
+            r#""minimum-difficulty":true,"minimum-difficulty.value":0.5"#,
+            r#""minimum-difficulty":true,"minimum-difficulty.value":"512""#,
+            r#""minimum-difficulty":false,"minimum-difficulty.value":"no""#,
+            r#""info":"no","info.hw-id":7"#,
+        ] {
+            assert_eq!(
+                parse(&std::format!(
+                    r#""version-rolling":true,"version-rolling.mask":"1fffe000",{values}"#
+                )),
+                Ok(Extensions {
+                    version_rolling: Some(VersionRolling {
+                        mask: Some(0x1fff_e000),
+                        min_bit_count: None,
+                    }),
+                    ..Default::default()
+                }),
+                "{values}"
+            );
+        }
+
+        for mask in [r#""not hex""#, r#""""#, r#""0""#, "0", "null"] {
+            for refused in ["false", r#""not supported""#] {
+                assert_eq!(
+                    parse(&std::format!(
+                        r#""version-rolling":{refused},"version-rolling.mask":{mask}"#
+                    )),
+                    Ok(Extensions::default()),
+                    "{refused} {mask}"
+                );
+            }
+        }
+        // The mask of a granted extension has to be one.
+        for mask in [r#""not hex""#, r#""""#, r#""1fffe0""#, "0"] {
+            assert!(
+                parse(&std::format!(
+                    r#""version-rolling":true,"version-rolling.mask":{mask}"#
+                ))
+                .is_err(),
+                "{mask}"
+            );
+        }
+
+        // Longer than the `heapless` capacity: cut, like other texts of the pool.
+        let url = "stratum+tcp://a.pool.with.a.long.name.example.com:3333";
+        let info = parse(&std::format!(
+            r#""info":true,"info.connection-url":"{url}","info.hw-version":"a\/b""#
+        ))
+        .unwrap()
+        .info
+        .unwrap();
+        assert!(url.starts_with(info.connection_url.unwrap().as_str()));
+        assert_eq!(info.hw_version.unwrap().as_str(), "a/b");
+    }
+
+    /// Without a reason it is still a refusal, and not an unreadable response.
+    #[test]
+    fn test_configure_refused_without_a_reason() {
+        for answer in [
+            r#""result":false,"error":null"#,
+            r#""result":null,"error":null"#,
+            r#""result":false"#,
+        ] {
+            let resp = std::format!(r#"{{"id":1,{answer}}}"#);
+            assert_eq!(
+                parse_configure(resp.as_bytes(), None),
+                Err(Error::Pool {
+                    code: -1,
+                    message: hstring!(32, ""),
+                    detail: None,
+                }),
+                "{answer}"
+            );
+        }
+        for answer in [r#""result":true"#, r#""result":[]"#, r#""x":1"#] {
+            let resp = std::format!(r#"{{"id":1,{answer}}}"#);
+            assert!(
+                matches!(
+                    parse_configure(resp.as_bytes(), None),
+                    Err(Error::JsonError(_))
+                ),
+                "{answer}"
+            );
+        }
     }
 
     #[test]
