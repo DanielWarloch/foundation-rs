@@ -148,6 +148,22 @@ fn unknown_methods_are_skipped() {
     assert_eq!(next(&mut miner), Ok(Some(Message::Difficulty(512.0))));
 }
 
+/// The pool could not read a request, so it cannot say which one.
+#[test]
+fn an_error_without_an_id_is_reported() {
+    let (mut miner, pool) = mining();
+    now(miner.send_submit(share(1))).unwrap();
+    pool.sends(r#"{"id":null,"result":null,"error":[-32700,"Parse error",null]}"#);
+    assert_eq!(
+        next(&mut miner),
+        Err(Error::Pool {
+            code: -32700,
+            message: "Parse error".try_into().unwrap(),
+            detail: None
+        })
+    );
+}
+
 // ----- login -----
 
 /// "No" is an answer: it must not look like one that never comes.

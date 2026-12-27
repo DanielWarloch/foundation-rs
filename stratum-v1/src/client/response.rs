@@ -188,13 +188,13 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
     }
 }
 
-/// The error of a response that [`Response`] cannot read.
+/// The error of a response, also of one that [`Response`] cannot read.
 ///
 /// Most pools send `[code, "message", detail]`, which is what [`Response`] takes.
 /// Others leave the detail out or make it an object, send an object with the keys
 /// of JSON-RPC, or only a text. In the `heapless` build a text can also be too
 /// long; it is cut here.
-fn parse_error(resp: &[u8]) -> Option<Error> {
+pub(crate) fn parse_error(resp: &[u8]) -> Option<Error> {
     fn field<'a, T: Deserialize<'a>>(resp: &'a [u8]) -> Option<T> {
         #[derive(Deserialize)]
         struct ErrorField<T> {

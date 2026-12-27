@@ -223,6 +223,9 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     /// Client state is only updated once a frame has been fully validated, so
     /// a rejected frame leaves the session as it was.
     ///
+    /// An error of the pool that names no request is returned as [`Error::Pool`].
+    /// It can be about any request still waiting for its answer.
+    ///
     /// A connection closed by the pool, seen as a ready transport that reads
     /// zero bytes, is reported as [`Error::Network`] once every frame already
     /// received has been returned.
@@ -420,7 +423,12 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                         consume!(self.job_creator.set_work(work));
                         msg = Some(Message::Work { clean_jobs });
                     }
-                    Err(e) => error!("Failed to parse notification: {:?}", e),
+                    // An error without an id is about something the pool could not
+                    // read, so it cannot say which request that was.
+                    Err(e) => match response::parse_error(line) {
+                        Some(error) => fail!(error),
+                        None => error!("Failed to parse notification: {:?}", e),
+                    },
                 }
             }
             if msg.is_some() {
