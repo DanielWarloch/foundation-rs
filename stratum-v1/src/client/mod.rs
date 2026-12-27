@@ -339,10 +339,17 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                     }
                     Some(ReqKind::Submit) => {
                         match response::parse_submit(line) {
-                            Ok(_) => {
+                            Ok(true) => {
                                 self.shares_accepted += 1;
                                 info!(
                                     "Share #{} Accepted, count: {}/{}",
+                                    id, self.shares_accepted, self.shares_rejected
+                                );
+                            }
+                            Ok(false) => {
+                                self.shares_rejected += 1;
+                                info!(
+                                    "Share #{} Rejected, count: {}/{}, no reason given",
                                     id, self.shares_accepted, self.shares_rejected
                                 );
                             }

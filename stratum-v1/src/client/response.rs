@@ -400,8 +400,26 @@ pub(crate) fn parse_connect(resp: &[u8]) -> Result<ConnectResp> {
     parse_response::<ConnectRespRaw>(resp)?.try_into()
 }
 
+/// The answer to a request that is either granted or not. Only `true` grants it:
+/// `null` without an error is a refusal like `false`.
+fn parse_answer(resp: &[u8]) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Answer {
+        // Not a plain `Option`, which would take a missing key for `null`.
+        #[serde(deserialize_with = "Option::deserialize")]
+        result: Option<bool>,
+    }
+
+    match parse_response(resp) {
+        Err(Error::JsonError(e)) => serde_json_core::from_slice::<Answer>(resp)
+            .map(|(answer, _)| answer.result == Some(true))
+            .map_err(|_| e.into()),
+        answer => answer,
+    }
+}
+
 pub(crate) fn parse_authorize(resp: &[u8]) -> Result<bool> {
-    parse_response(resp)
+    parse_answer(resp)
 }
 
 #[cfg(feature = "suggest-difficulty-request")]
@@ -412,7 +430,24 @@ pub(crate) fn parse_suggest_difficulty(resp: &[u8]) -> Result<bool> {
 }
 
 pub(crate) fn parse_submit(resp: &[u8]) -> Result<bool> {
-    parse_response(resp)
+    #[derive(Deserialize)]
+    struct RejectReason<'a> {
+        #[serde(borrow, rename = "reject-reason")]
+        text: Option<EscapedStr<'a>>,
+    }
+
+    if parse_answer(resp)? {
+        return Ok(true);
+    }
+    // ckpool has the reason in a key of its own, and `null` as the error.
+    match serde_json_core::from_slice::<RejectReason>(resp) {
+        Ok((RejectReason { text: Some(reason) }, _)) => Err(Error::Pool {
+            code: -1,
+            message: text::<32>(reason),
+            detail: None,
+        }),
+        _ => Ok(false),
+    }
 }
 
 #[cfg(test)]
@@ -605,7 +640,27 @@ mod tests {
         assert_eq!(parse("[21]"), pool(21, ""));
         // Nothing that says what is wrong.
         for error in ["[]", "{}", r#""""#, "7", "false"] {
-            assert!(matches!(parse(error), Err(Error::JsonError(_))), "{error}");
+            assert_eq!(parse(error), Ok(false), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_parse_answer() {
+        for (answer, granted) in [
+            (r#""result":true"#, true),
+            (r#""result":true,"error":[]"#, true),
+            (r#""result":true,"error":false"#, true),
+            (r#""result":false,"error":null"#, false),
+            (r#""result":null,"error":null"#, false),
+            (r#""result":null"#, false),
+        ] {
+            let resp = std::format!(r#"{{"id":4,{answer}}}"#);
+            assert_eq!(parse_answer(resp.as_bytes()), Ok(granted), "{answer}");
+        }
+        // Not an answer to such a request.
+        for answer in [r#""x":1"#, r#""error":null"#, r#""result":"true""#] {
+            let resp = std::format!(r#"{{"id":4,{answer}}}"#);
+            assert!(parse_answer(resp.as_bytes()).is_err(), "{answer}");
         }
     }
 
@@ -835,6 +890,22 @@ mod tests {
                 detail: None
             })
         );
+        // CK Pool
+        for resp in [
+            &br#"{"reject-reason":"Stale","result":false,"error":null,"id":25}"#[..],
+            br#"{"id":25,"result":false,"error":null,"reject-reason":"Stale"}"#,
+        ] {
+            assert_eq!(
+                parse_submit(resp),
+                Err(Error::Pool {
+                    code: -1,
+                    message: hstring!(32, "Stale"),
+                    detail: None
+                })
+            );
+        }
+        let resp = br#"{"id":25,"result":true,"error":null,"reject-reason":null}"#;
+        assert_eq!(parse_submit(resp), Ok(true));
         let resp = br#"{"id":5,"result":null,"error":[39,"SStaleJobNoSub",null]}"#;
         assert_eq!(
             parse_submit(resp),

@@ -132,6 +132,10 @@ fn a_refused_login_is_an_error() {
 #[test]
 fn every_refused_share_counts_as_rejected() {
     for answer in [
+        r#""result":false,"error":null"#,
+        r#""result":false"#,
+        r#""result":null,"error":null"#,
+        r#""result":false,"error":null,"reject-reason":"Stale""#,
         r#""result":null,"error":[21,"Job not found",null]"#,
         r#""result":true,"error":[21,"Job not found",null]"#,
         r#""result":null,"error":[21,"Job not found"]"#,
@@ -154,6 +158,43 @@ fn every_refused_share_counts_as_rejected() {
             "{answer}"
         );
     }
+}
+
+#[test]
+fn an_accepted_share_counts_as_accepted() {
+    for answer in [
+        r#""result":true,"error":null"#,
+        r#""result":true"#,
+        r#""result":true,"error":[]"#,
+        r#""result":true,"error":null,"reject-reason":null"#,
+    ] {
+        let (mut miner, pool) = mining();
+        now(miner.send_submit(share(1))).unwrap();
+        pool.sends(&format!(r#"{{"id":4,{answer}}}"#));
+        assert_eq!(
+            next(&mut miner),
+            Ok(Some(Message::Share {
+                accepted: 1,
+                rejected: 0
+            })),
+            "{answer}"
+        );
+    }
+}
+
+/// Answers may come in another order than the shares.
+#[test]
+fn answers_out_of_order() {
+    let (mut miner, pool) = mining();
+    now(miner.send_submit(share(1))).unwrap();
+    now(miner.send_submit(share(2))).unwrap();
+    pool.sends(r#"{"id":5,"result":false,"error":null}"#);
+    pool.sends(r#"{"id":4,"result":true,"error":null}"#);
+    pool.sends(r#"{"id":4,"result":true,"error":null}"#);
+    let result = |accepted, rejected| Ok(Some(Message::Share { accepted, rejected }));
+    assert_eq!(next(&mut miner), result(0, 1));
+    assert_eq!(next(&mut miner), result(1, 1));
+    assert_eq!(next(&mut miner), Err(Error::IdNotFound(4)));
 }
 
 // ----- jobs -----
