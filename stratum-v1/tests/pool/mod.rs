@@ -7,6 +7,8 @@
 //! `common::MockPool` replays a fixed script instead.
 
 #![allow(dead_code)] // each test binary uses its own part
+// Strings that can be too long exist only without `alloc`.
+#![cfg_attr(feature = "alloc", allow(clippy::unnecessary_fallible_conversions))]
 
 use embedded_io_async::{ErrorKind, ErrorType, Read, ReadReady, Write};
 use std::{

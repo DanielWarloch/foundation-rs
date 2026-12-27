@@ -24,6 +24,11 @@
 //! See [`Client::poll_message`].
 
 #![no_std]
+// Strings that can be too long exist only without `alloc`.
+#![cfg_attr(
+    all(test, feature = "alloc"),
+    allow(clippy::unnecessary_fallible_conversions)
+)]
 #![macro_use]
 pub(crate) mod fmt;
 

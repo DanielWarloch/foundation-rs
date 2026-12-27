@@ -7,6 +7,9 @@
 //! way a pool would, and assert that arbitrary peer bytes turn into errors
 //! rather than panics, stalls or poisoned buffers.
 
+// Strings that can be too long exist only without `alloc`.
+#![cfg_attr(feature = "alloc", allow(clippy::unnecessary_fallible_conversions))]
+
 mod common;
 
 use common::{stream, MockPool};

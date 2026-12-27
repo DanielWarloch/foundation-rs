@@ -7,6 +7,8 @@
 //! `mining.set_difficulty` may change the difficulty.
 
 #![cfg(feature = "suggest-difficulty-request")]
+// Strings that can be too long exist only without `alloc`.
+#![cfg_attr(feature = "alloc", allow(clippy::unnecessary_fallible_conversions))]
 
 mod common;
 

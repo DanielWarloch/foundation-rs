@@ -7,6 +7,9 @@
 #[cfg(all(feature = "defmt", feature = "log"))]
 compile_error!("You may not enable both `defmt` and `log` features.");
 
+// The tests use the macros of `core`: those of `defmt` do not take the names of
+// variables in the format string.
+#[cfg(not(test))]
 macro_rules! assert {
     ($($x:tt)*) => {
         {
@@ -18,6 +21,7 @@ macro_rules! assert {
     };
 }
 
+#[cfg(not(test))]
 macro_rules! assert_eq {
     ($($x:tt)*) => {
         {
@@ -29,6 +33,7 @@ macro_rules! assert_eq {
     };
 }
 
+#[cfg(not(test))]
 macro_rules! assert_ne {
     ($($x:tt)*) => {
         {
@@ -95,6 +100,7 @@ macro_rules! unreachable {
     };
 }
 
+#[cfg(not(test))]
 macro_rules! panic {
     ($($x:tt)*) => {
         {
