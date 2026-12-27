@@ -343,7 +343,13 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                 let req = self.reqs.swap_remove(&id);
                 match req {
                     Some(ReqKind::Configure) => {
-                        let configuration = consume!(response::parse_configure(line));
+                        let configuration = response::parse_configure(line);
+                        if let Err(Error::Pool { .. }) = configuration {
+                            // The pool does not know `mining.configure`. It can still
+                            // be used, without extensions, if the caller wants that.
+                            self.configuration = Some(Extensions::default());
+                        }
+                        let configuration = consume!(configuration);
                         // The pool sends `mining.set_version_mask` only when the mask
                         // changes later on.
                         if let Some(mask) = configuration
@@ -570,6 +576,13 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
     /// ## Parameters
     ///
     /// exts: a list of extensions to configure.
+    ///
+    /// ## Answer
+    ///
+    /// [`Client::poll_message`] reports [`Message::Configured`], or returns
+    /// [`Error::Pool`] when the pool refuses the whole request, as one that does
+    /// not know `mining.configure` does. The session can go on without extensions
+    /// then.
     ///
     /// ## Cancellation
     ///

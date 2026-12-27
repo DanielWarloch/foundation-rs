@@ -200,6 +200,25 @@ fn what_the_pool_granted() {
     assert_eq!(granted.minimum_difficulty, None);
 }
 
+/// The reason is passed on, and a pool that does not know `mining.configure` can
+/// still be used without extensions.
+#[test]
+fn a_pool_without_mining_configure() {
+    let (mut miner, pool) = configuring();
+    pool.sends(r#"{"id":1,"result":null,"error":[-3,"Method not found",null]}"#);
+    assert_eq!(
+        next(&mut miner),
+        Err(Error::Pool {
+            code: -3,
+            message: "Method not found".try_into().unwrap(),
+            detail: None
+        })
+    );
+    now(miner.send_connect(None)).unwrap();
+    pool.sends(SUBSCRIBED);
+    assert_eq!(next(&mut miner), Ok(Some(Message::Connected)));
+}
+
 /// "No" is an answer: it must not look like one that never comes.
 #[test]
 fn a_refused_login_is_an_error() {
