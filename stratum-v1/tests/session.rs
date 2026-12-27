@@ -48,6 +48,18 @@ fn a_bad_message_does_not_block_the_next_ones() {
 }
 
 #[test]
+fn empty_lines_are_skipped() {
+    let (mut miner, pool) = mining();
+    for empty in ["", "\r", " \t\r"] {
+        pool.sends(empty);
+        assert_eq!(next(&mut miner), Ok(None), "{empty:?}");
+    }
+    pool.sends(&format!("\r\n\n{DIFFICULTY_512}\r\n"));
+    assert_eq!(next(&mut miner), Ok(Some(Message::Difficulty(512.0))));
+    assert_eq!(next(&mut miner), Ok(None));
+}
+
+#[test]
 fn a_line_that_just_fits_the_buffer_is_read() {
     let line = format!("{DIFFICULTY_512:<127}");
     let pool = Pool::default();

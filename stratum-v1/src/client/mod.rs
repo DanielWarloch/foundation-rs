@@ -317,6 +317,10 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             // returning its error would make every later poll re-parse the same
             // bytes and fail the same way.
             start = stop + 1;
+            // Says nothing. Some send one to keep the connection alive.
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
             // Has to come before any parsing, which recurses on nested values.
             if let Err(e) = check_nesting(line) {
                 warn!("Dropping a frame with too many arrays and objects");
