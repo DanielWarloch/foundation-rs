@@ -309,10 +309,15 @@ pub(crate) fn suggest_difficulty(
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Share {
+    /// From [`Job::job_id`](crate::Job::job_id), like the extranonce2.
     pub job_id: tstring!(64),
     pub extranonce2: tvec!(u8, 8),
+    /// As in the header that was hashed.
     pub ntime: u32,
+    /// As in the header that was hashed.
     pub nonce: u32,
+    /// The bits of the hashed version that are in the mask of the pool, and no others.
+    /// `None` if the pool did not grant version rolling.
     pub version_bits: Option<u32>,
 }
 

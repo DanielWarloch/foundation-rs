@@ -28,7 +28,8 @@ The client is transport-agnostic: it drives anything that implements
   host is up to the caller.
 - Job creation: `Client::roll_job` builds a `Job` (a block header plus the
   extranonce2 it used) from the current work, rolling the version, the
-  extranonce2 and the ntime in software as enabled.
+  extranonce2 and the ntime in software as enabled. Of the version, only the bits
+  that were asked for and that the pool allows are rolled.
 - Share submission with `mining.submit`, a running count of accepted and
   rejected shares, and why the pool rejected one (`Client::last_rejection`).
 - Read access to the current work (`Client::work`) and to the extranonces
@@ -44,7 +45,7 @@ sending. A frame from the pool has to fit in the receive buffer.
 use stratum_v1::{Client, Error, Extensions, Message, VersionRolling};
 
 // `conn` implements embedded_io_async::{Read, ReadReady, Write}.
-let mut client = Client::<_, 1480, 512>::new(conn);
+let mut client = Client::<_, 4096, 512>::new(conn);
 client.enable_software_rolling(true, false, false);
 
 client
@@ -75,7 +76,7 @@ loop {
         }
         Ok(Some(Message::Difficulty(_diff))) => { /* new share target */ }
         Ok(Some(Message::DifficultySuggestion { .. })) => { /* the pool answered a suggestion */ }
-        Ok(Some(Message::VersionMask(_mask))) => { /* bits the miner may roll */ }
+        Ok(Some(Message::VersionMask(_mask))) => { /* bits the pool allows to roll */ }
         Ok(Some(Message::Share { accepted, rejected })) => { /* update the counters */ }
         Ok(Some(Message::ShowMessage(_text))) => { /* show it to the user */ }
         Ok(Some(Message::Reconnect { .. })) => { /* the pool is about to close the connection */ }
@@ -93,8 +94,8 @@ loop {
 data: when the transport has nothing ready it returns `Ok(None)` straight
 away, so the caller sets the polling pace.
 
-[`examples/tokio-cli.rs`](examples/tokio-cli.rs) is a complete client that
-runs against public pools:
+[`examples/tokio-cli.rs`](examples/tokio-cli.rs) is a whole session with a
+public pool. It does not hash, so the pool rejects the shares it sends:
 
 ```sh
 cargo run -p stratum-v1 --example stratum-v1-cli
@@ -113,7 +114,7 @@ never a panic, in both the `heapless` and the `alloc` builds:
   rejected before it is parsed, so nested values cannot overflow the stack;
 - a frame longer than the receive buffer is dropped with `Error::LineTooLong`
   and the client resynchronizes on the next line;
-- frames that carry the pool credentials are never logged in full.
+- frames that carry the pool credentials, or may do so, are never logged in full.
 
 The client is fuzzed; see [`fuzz/`](fuzz).
 
@@ -159,6 +160,11 @@ The first part cannot be larger in a valid coinbase. The second part holds the
 outputs, so it grows with every address paid in the block: the capacity leaves
 room for about ten of them. A pool that pays more miners than that straight
 from the coinbase needs the `alloc` feature.
+
+Some pools never answer a share. The client remembers the last 16 requests
+without an answer, or 1024 with `alloc` (`PENDING_REQUESTS_MAX`), and then
+forgets the oldest share: it is not counted, and a late answer to it is
+reported as `Error::IdNotFound`.
 
 In both builds the receive buffer has to hold the whole `mining.notify` line,
 which spends two characters on every byte: about 2.6 kB with each field at its

@@ -6,7 +6,7 @@
 use stratum_v1::{Client, Extensions, Message, Share, VersionRolling};
 
 #[cfg(not(feature = "alloc"))]
-use heapless::{String, Vec};
+use heapless::String;
 use inquire::Select;
 use log::{error, info};
 #[cfg(not(feature = "alloc"))]
@@ -20,6 +20,10 @@ use tokio::{
     net::TcpStream,
     sync::{watch, Mutex},
 };
+
+/// The version bits to roll.
+const VERSION_MASK: u32 = 0x1fff_e000;
+
 /*
 +------------------------+-------+-----------------------------------+---------------------------------------------------------------+
 | Pool URL               | Port  | Web URL                           | Status                                                        |
@@ -70,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let conn = adapter::FromTokio::<TcpStream>::new(stream);
 
-    let mut client = Client::<_, 1480, 512>::new(conn);
+    let mut client = Client::<_, 4096, 512>::new(conn);
     client.enable_software_rolling(true, false, false);
 
     let client_tx = Arc::new(Mutex::new(client));
@@ -138,13 +142,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         accepted: _,
                         rejected: _,
                     }) => {
-                        // TODO update the display if any
+                        // A miner with a display shows them.
                     }
                     Some(Message::VersionMask(_mask)) => {
-                        // TODO use mask for hardware version rolling is available
+                        // For hardware that rolls the version.
                     }
                     Some(Message::Difficulty(_diff)) => {
-                        // TODO use diff to filter ASIC reported hits
+                        // Only the hits that reach it are worth a share.
                     }
                     Some(Message::DifficultySuggestion {
                         difficulty: _,
@@ -153,13 +157,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // The difficulty only changes with Message::Difficulty.
                     }
                     Some(Message::Work { clean_jobs: _ }) => {
-                        // TODO on clean_jobs, clean the job queue and immediately start hashing a new job
+                        // On clean_jobs, a miner drops its jobs and starts with a new one at once.
                     }
                     Some(Message::ShowMessage(text)) => {
                         info!("The pool says: {}", text);
                     }
                     Some(Message::Reconnect { .. }) => {
-                        // TODO connect again once the pool closes the connection
+                        // A miner connects again once the pool closes the connection.
                     }
                     None => {}
                 },
@@ -175,7 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut c = client_tx.lock().await;
         let exts = Extensions {
             version_rolling: Some(VersionRolling {
-                mask: Some(0x1fffe000),
+                mask: Some(VERSION_MASK),
                 min_bit_count: Some(10),
             }),
             minimum_difficulty: None,
@@ -186,28 +190,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     authorized_rx.changed().await.unwrap();
     loop {
-        // TODO: use client.roll_job() to get a new job at the rate the hardware need it
+        // A miner rolls a new job at the rate its hardware needs them.
         tokio::time::sleep(Duration::from_millis(5000)).await;
         {
             let mut c = client_tx.lock().await;
-            #[cfg(feature = "alloc")]
-            let extranonce2 = vec![0, 0, 0, 1];
-            #[cfg(not(feature = "alloc"))]
-            let extranonce2 = {
-                let mut extranonce2 = Vec::new();
-                extranonce2.resize(4, 0).unwrap();
-                extranonce2[3] = 0x01;
-                extranonce2
+            let Ok(job) = c.roll_job().await else {
+                continue; // no work yet
             };
+            let granted = c.configuration().and_then(|c| c.version_rolling.as_ref());
+            let mask = granted.and_then(|version_rolling| version_rolling.mask);
+            // Nothing is hashed here, so the pool rejects this share.
             let fake_share = Share {
-                #[cfg(feature = "alloc")]
-                job_id: "01".to_string(), // TODO will come from the Job
-                #[cfg(not(feature = "alloc"))]
-                job_id: String::<64>::from_str("01").unwrap(), // TODO will come from the Job
-                extranonce2,        // TODO will come from the Job
-                ntime: 1722789905,  // TODO will come from the Job
-                nonce: 0,           // TODO will come from the ASIC hit
-                version_bits: None, // TODO will come from the ASIC hit if hardware version rolling is enabled
+                job_id: job.job_id.parse().unwrap(),
+                extranonce2: job.extranonce2,
+                ntime: job.header.ntime,
+                nonce: 0,
+                version_bits: mask.map(|mask| job.header.version as u32 & mask),
             };
             c.send_submit(fake_share).await.unwrap();
         }
