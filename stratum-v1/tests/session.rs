@@ -428,6 +428,16 @@ fn block_100000_is_rebuilt() {
     assert_eq!(hash[..8], [0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xba, 0x27]);
 }
 
+/// PHP pools write `/` as `\/`. The pool must get back the id it meant.
+#[test]
+fn an_escaped_job_id_goes_back_as_it_was_meant() {
+    let (mut miner, pool) = mining();
+    pool.sends(&block_100000(r"a\/b\u002b", true));
+    assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+    let job = now(miner.roll_job()).unwrap();
+    assert_eq!(job.job_id.as_str(), "a/b+");
+}
+
 /// Work cut short or too long would be hashed in vain.
 #[test]
 fn a_job_with_a_wrong_length_is_an_error() {

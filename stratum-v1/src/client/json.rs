@@ -12,7 +12,10 @@ use core::{fmt::Write, marker::PhantomData};
 #[cfg(not(feature = "alloc"))]
 use heapless::String;
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde_json_core::str::{EscapedStr, EscapedStringFragment};
+use serde_json_core::{
+    de::Error,
+    str::{EscapedStr, EscapedStringFragment},
+};
 
 /// The element `N` of an array, whatever the others are. `None` if it is `null`
 /// or if the array is shorter.
@@ -45,6 +48,22 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Nth<T, N> {
     }
 }
 
+/// The string the pool meant: `\/` is `/`.
+///
+/// In the `heapless` build a string over the capacity is
+/// [`Error::EscapedStringIsTooLong`].
+pub(super) fn unescape<const N: usize>(raw: EscapedStr<'_>) -> Result<tstring!(N), Error> {
+    let mut out = String::new();
+    for fragment in raw.fragments() {
+        let fits = match fragment? {
+            EscapedStringFragment::NotEscaped(s) => out.write_str(s),
+            EscapedStringFragment::Escaped(c) => out.write_char(c),
+        };
+        fits.map_err(|_| Error::EscapedStringIsTooLong)?;
+    }
+    Ok(out)
+}
+
 /// Text for people, from a string of the pool.
 ///
 /// Never an error: control characters are left out, and the text ends at an
@@ -74,7 +93,7 @@ mod tests {
 
     #[test]
     fn test_nth() {
-        fn second(json: &str) -> Result<Option<u32>, serde_json_core::de::Error> {
+        fn second(json: &str) -> Result<Option<u32>, Error> {
             serde_json_core::from_str::<Nth<u32, 1>>(json).map(|(nth, _)| nth.0)
         }
         assert_eq!(second("[1,2]"), Ok(Some(2)));
@@ -85,6 +104,16 @@ mod tests {
         assert!(second(r#"[1,"2"]"#).is_err());
         assert!(second("[1,2").is_err());
         assert!(second("2").is_err());
+    }
+
+    #[test]
+    fn test_unescape() {
+        let unescape = |raw| unescape::<8>(EscapedStr(raw));
+        assert_eq!(unescape("a b").unwrap().as_str(), "a b");
+        assert_eq!(unescape(r"a\/b\u002b\n").unwrap().as_str(), "a/b+\n");
+        assert_eq!(unescape(r"a\x"), Err(Error::InvalidEscapeSequence));
+        #[cfg(not(feature = "alloc"))]
+        assert_eq!(unescape("123456789"), Err(Error::EscapedStringIsTooLong));
     }
 
     #[test]

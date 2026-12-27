@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: © 2024 Foundation Devices, Inc. <hello@foundation.xyz>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::limits::{check_exact, PREV_HASH_HEX_LEN};
+use super::json::unescape;
+use crate::limits::{check_exact, JOB_ID_MAX, PREV_HASH_HEX_LEN};
 #[cfg(not(feature = "alloc"))]
-use crate::limits::{COINB1_MAX, COINB2_MAX, JOB_ID_MAX};
+use crate::limits::{COINB1_MAX, COINB2_MAX};
 use crate::{Error, Field, Result};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -11,6 +12,7 @@ use faster_hex::{hex_decode, hex_decode_array};
 #[cfg(not(feature = "alloc"))]
 use heapless::Vec;
 use serde::Deserialize;
+use serde_json_core::{de::Error as JsonError, str::EscapedStr};
 
 /// The parameters of a notification. Its `id` has no meaning and can be anything.
 #[derive(Deserialize)]
@@ -104,10 +106,9 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
     // into `Work`, so a value over a `heapless` capacity is reported by name
     // rather than as a failure to deserialize.
     #[derive(Debug, Deserialize)]
-    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     struct WorkRaw<'a>(
         // Job ID. This is included when miners submit a results so work can be matched with proper transactions.
-        &'a str,
+        #[serde(borrow)] EscapedStr<'a>,
         // Hash of previous block. Used to build the header.
         &'a str,
         // Generation transaction (part 1). The miner inserts ExtraNonce1 and ExtraNonce2 after this section of the transaction data.
@@ -134,13 +135,15 @@ pub(crate) fn parse_notify(resp: &[u8]) -> Result<Work> {
             // The loop below slices `prev_hash` at fixed offsets.
             check_exact(Field::PrevHash, raw.1.len(), PREV_HASH_HEX_LEN)?;
 
-            #[cfg(feature = "alloc")]
-            let job_id = raw.0.into();
-            #[cfg(not(feature = "alloc"))]
-            let job_id = raw.0.try_into().map_err(|_| Error::FieldTooLarge {
-                field: Field::JobId,
-                max: JOB_ID_MAX,
-                actual: raw.0.len(),
+            // Goes back to the pool with each share, so it has to be what the pool
+            // meant and not how it wrote it.
+            let job_id = unescape::<JOB_ID_MAX>(raw.0).map_err(|e| match e {
+                JsonError::EscapedStringIsTooLong => Error::FieldTooLarge {
+                    field: Field::JobId,
+                    max: JOB_ID_MAX,
+                    actual: raw.0 .0.len(),
+                },
+                e => e.into(),
             })?;
 
             let mut work = Work {
