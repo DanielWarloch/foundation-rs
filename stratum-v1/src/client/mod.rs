@@ -19,13 +19,12 @@ use redact::Sensitivity;
 pub use reject::{RejectReason, Rejection};
 use request::ReqKind;
 pub use request::{Extensions, Info, Share, VersionRolling};
-use response::Subscription;
 
 #[cfg(feature = "alloc")]
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, string::String};
 use embedded_io_async::{Read, ReadReady, Write};
 #[cfg(not(feature = "alloc"))]
-use heapless::{index_map::FnvIndexMap, String, Vec};
+use heapless::{index_map::FnvIndexMap, String};
 
 #[cfg(all(
     feature = "suggest-difficulty-notification",
@@ -51,10 +50,6 @@ pub struct Client<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const T
     reqs: FnvIndexMap<u64, ReqKind, 16>,
     job_creator: JobCreator,
     configuration: Option<Extensions>,
-    #[cfg(feature = "alloc")]
-    subscriptions: Vec<Subscription>,
-    #[cfg(not(feature = "alloc"))]
-    subscriptions: heapless::Vec<Subscription, 2>,
     shares_accepted: u64,
     shares_rejected: u64,
     last_rejection: Option<Rejection>,
@@ -144,7 +139,6 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
             reqs: FnvIndexMap::new(),
             job_creator: JobCreator::default(),
             configuration: None,
-            subscriptions: Vec::new(),
             shares_accepted: 0,
             shares_rejected: 0,
             last_rejection: None,
@@ -368,7 +362,6 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                         consume!(self
                             .job_creator
                             .set_extranonces(conn.extranonce1, conn.extranonce2_size));
-                        self.subscriptions = conn.subscriptions;
                         self.connected = true;
                         info!("Stratum v1 Client Connected");
                         msg = Some(Message::Connected);

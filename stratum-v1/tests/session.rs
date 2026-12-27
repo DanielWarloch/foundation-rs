@@ -219,6 +219,44 @@ fn a_pool_without_mining_configure() {
     assert_eq!(next(&mut miner), Ok(Some(Message::Connected)));
 }
 
+#[test]
+fn subscribe_answers_in_all_shapes() {
+    for (answer, connected) in [
+        (r#"[[["mining.notify","a"]],"08000002",4]"#, true),
+        // p2pool: one flat pair, no extranonce1.
+        (r#"[["mining.notify","ae6812eb4cd7735a"],"",8]"#, true),
+        (r#"[[],"0800",0]"#, true),
+        (r#"[null,"08",1]"#, true),
+        (
+            r#"[[["mining.set_difficulty","1"],["mining.notify","1"],["mining.set_version_mask","1"]],"08",8]"#,
+            true,
+        ),
+        // Long subscription ids.
+        (
+            r#"[[["mining.notify","0123456789012345678901234567890123456789012345678901234567890123"]],"08",8]"#,
+            true,
+        ),
+        (r#"[]"#, false),
+        (r#"[[],"08"]"#, false),
+        (r#"[[],"080",4]"#, false),
+        (r#"[[],"zz",4]"#, false),
+        (r#"[[],"08",-1]"#, false),
+        (r#"[[],"08",18446744073709551615]"#, false),
+        (r#"[[],"08",1000000]"#, false),
+        ("null", false),
+        ("true", false),
+    ] {
+        let (mut miner, pool) = subscribing();
+        pool.sends(&format!(r#"{{"id":2,"result":{answer},"error":null}}"#));
+        let got = next(&mut miner);
+        if connected {
+            assert_eq!(got, Ok(Some(Message::Connected)), "{answer}");
+        } else {
+            assert!(got.is_err(), "{answer}: {got:?}");
+        }
+    }
+}
+
 /// "No" is an answer: it must not look like one that never comes.
 #[test]
 fn a_refused_login_is_an_error() {
