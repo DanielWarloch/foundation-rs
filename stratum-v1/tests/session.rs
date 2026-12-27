@@ -53,6 +53,71 @@ fn a_line_that_just_fits_the_buffer_is_read() {
     assert_eq!(next(&mut miner), Ok(Some(Message::Difficulty(512.0))));
 }
 
+/// Whatever the pool sends, the client neither panics nor stops to read: after each
+/// damaged line it still gets the good one behind it.
+#[test]
+fn damaged_messages() {
+    let job = block_100000("a", true);
+    let lines = [
+        CONFIGURED,
+        SUBSCRIBED,
+        AUTHORIZED,
+        &job,
+        r#"{"id":4,"result":null,"error":[23,"Low A share",{"a":[1]}],"reject-reason":"x"}"#,
+        r#"{"id":4,"result":null,"error":{"code":23,"message":"Low"}}"#,
+        r#"{"id":null,"method":"mining.set_difficulty","params":[1.5e3]}"#,
+        r#"{"id":null,"method":"mining.set_version_mask","params":["1fffe000"]}"#,
+        r#"{"id":null,"method":"mining.set_extranonce","params":["08000002",4]}"#,
+        r#"{"id":null,"method":"client.reconnect","params":["a.b",3333,1]}"#,
+        r#"{"id":null,"method":"client.show_message","params":["a\nb"]}"#,
+    ];
+    let mut seed = 1_u64;
+    let mut random = |below: usize| {
+        // xorshift64
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for round in 0..20_000 {
+        let (mut miner, pool) = match round % 4 {
+            0 => configuring(),
+            1 => subscribing(),
+            2 => authorizing(),
+            _ => mining(),
+        };
+        miner.enable_software_rolling(true, true, true);
+        if round % 4 == 3 {
+            now(miner.send_submit(share(1))).unwrap();
+        }
+        let mut line = lines[random(lines.len())].as_bytes().to_vec();
+        for _ in 0..=random(3) {
+            let at = random(line.len());
+            match random(4) {
+                0 => line[at] = br#"[]{}",:\0-e"#[random(11)],
+                1 => line.truncate(at + 1),
+                2 => {
+                    line.remove(at);
+                }
+                _ => line.insert(at, random(256) as u8),
+            }
+            if line.is_empty() {
+                line.push(b' ');
+            }
+        }
+        line.retain(|c| *c != b'\n');
+        pool.sends_raw(&line);
+        pool.sends("");
+        pool.sends(r#"{"id":null,"method":"mining.set_difficulty","params":[77]}"#);
+        let mut polls = 0;
+        while next(&mut miner) != Ok(Some(Message::Difficulty(77.0))) {
+            let _ = now(miner.roll_job());
+            polls += 1;
+            assert!(polls < 5, "{}", String::from_utf8_lossy(&line));
+        }
+    }
+}
+
 /// Whatever the connection does, one poll reads at most once and comes back, so
 /// it can neither loop nor collect data without end.
 #[test]

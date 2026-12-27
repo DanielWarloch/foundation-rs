@@ -85,6 +85,16 @@ enum Frame {
     },
     SetVersionMask(Text),
     SetDifficulty(f64),
+    SetExtranonce {
+        extranonce1: Text,
+        extranonce2_size: usize,
+    },
+    ShowMessage(Text),
+    Reconnect {
+        host: Text,
+        port: u32,
+        wait: Text,
+    },
     ConfigureResponse {
         id: u8,
         version_rolling: bool,
@@ -102,6 +112,12 @@ enum Frame {
     ErrorResponse {
         id: u8,
         code: i16,
+        message: Text,
+    },
+    /// The error as an object, or as a text when there is no code.
+    OddErrorResponse {
+        id: u8,
+        code: Option<i16>,
         message: Text,
     },
 }
@@ -149,6 +165,24 @@ impl Frame {
             Frame::SetDifficulty(difficulty) => format!(
                 r#"{{"id":null,"method":"mining.set_difficulty","params":[{difficulty:?}]}}"#
             ),
+            Frame::SetExtranonce {
+                extranonce1,
+                extranonce2_size,
+            } => format!(
+                r#"{{"id":null,"method":"mining.set_extranonce","params":["{}",{}]}}"#,
+                extranonce1.render(),
+                extranonce2_size
+            ),
+            Frame::ShowMessage(text) => format!(
+                r#"{{"id":null,"method":"client.show_message","params":["{}"]}}"#,
+                text.render()
+            ),
+            Frame::Reconnect { host, port, wait } => format!(
+                r#"{{"id":null,"method":"client.reconnect","params":["{}",{},"{}"]}}"#,
+                host.render(),
+                port,
+                wait.render()
+            ),
             Frame::ConfigureResponse {
                 id,
                 version_rolling,
@@ -176,6 +210,25 @@ impl Frame {
                 r#"{{"id":{},"result":null,"error":[{},"{}",null]}}"#,
                 id,
                 code,
+                message.render()
+            ),
+            Frame::OddErrorResponse {
+                id,
+                code: Some(code),
+                message,
+            } => format!(
+                r#"{{"id":"{}","result":null,"error":{{"code":{},"message":"{}"}}}}"#,
+                id,
+                code,
+                message.render()
+            ),
+            Frame::OddErrorResponse {
+                id,
+                code: None,
+                message,
+            } => format!(
+                r#"{{"id":{},"result":false,"error":"{}"}}"#,
+                id,
                 message.render()
             ),
         };
@@ -285,7 +338,9 @@ fuzz_target!(|input: Input| {
         })
         .collect();
 
-    let steps = (chunks.len() + 8).min(MAX_STEPS);
+    // One poll either reads or returns a message.
+    let frames: usize = input.chunks.iter().map(|chunk| chunk.frames.len()).sum();
+    let steps = (chunks.len() + frames + 8).min(MAX_STEPS);
     let pool = FuzzPool {
         chunks,
         chunk: 0,
