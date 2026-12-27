@@ -106,6 +106,56 @@ fn a_message_does_not_wait_for_the_next_one() {
     );
 }
 
+// ----- login -----
+
+#[test]
+fn a_refused_login_is_an_error() {
+    for answer in [
+        r#""result":null,"error":[24,"Unauthorized worker",null]"#,
+        r#""result":false,"error":"Unauthorized worker""#,
+        r#""result":false,"error":{"code":24,"message":"Unauthorized worker"}"#,
+    ] {
+        let (mut miner, pool) = authorizing();
+        pool.sends(&format!(r#"{{"id":3,{answer}}}"#));
+        let got = next(&mut miner);
+        assert!(matches!(got, Err(Error::Pool { .. })), "{answer}: {got:?}");
+        assert_eq!(
+            now(miner.send_submit(share(1))),
+            Err(Error::Unauthorized),
+            "{answer}"
+        );
+    }
+}
+
+// ----- shares -----
+
+#[test]
+fn every_refused_share_counts_as_rejected() {
+    for answer in [
+        r#""result":null,"error":[21,"Job not found",null]"#,
+        r#""result":true,"error":[21,"Job not found",null]"#,
+        r#""result":null,"error":[21,"Job not found"]"#,
+        r#""result":null,"error":[21,"Job not found",{"trace":[]}]"#,
+        r#""result":null,"error":[null,"Job not found",null]"#,
+        r#""result":null,"error":{"code":21,"message":"Job not found","data":null}"#,
+        r#""result":null,"error":{"code":21,"message":"Job not found"}"#,
+        r#""result":null,"error":"Job not found""#,
+        r#""result":null,"error":[23,"Low difficulty share of 0.0012345678 (the difficulty of this worker is 65536)",null]"#,
+    ] {
+        let (mut miner, pool) = mining();
+        now(miner.send_submit(share(1))).unwrap();
+        pool.sends(&format!(r#"{{"id":4,{answer}}}"#));
+        assert_eq!(
+            next(&mut miner),
+            Ok(Some(Message::Share {
+                accepted: 0,
+                rejected: 1
+            })),
+            "{answer}"
+        );
+    }
+}
+
 // ----- jobs -----
 
 /// The job of a real block gives the header, and so the hash, of that block.

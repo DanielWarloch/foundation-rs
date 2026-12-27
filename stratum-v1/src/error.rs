@@ -95,6 +95,9 @@ pub enum Error {
 
     /// Pool reported an error
     ///
+    /// `code` is -1 when the pool gave none. In the `heapless` build a longer text
+    /// is cut.
+    ///
     /// `message` and `detail` are pool text that can echo the user back, so log
     /// them as you would the credentials.
     Pool {

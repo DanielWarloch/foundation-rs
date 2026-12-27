@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: © 2024 Foundation Devices, Inc. <hello@foundation.xyz>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::json::{text, Nth};
 use crate::limits::{check_max, EXTRANONCE2_SIZE_MAX};
 use crate::{Error, Extensions, Field, Info, Result, VersionRolling};
 #[cfg(feature = "alloc")]
@@ -9,6 +10,7 @@ use faster_hex::hex_decode;
 #[cfg(not(feature = "alloc"))]
 use heapless::{String, Vec};
 use serde::{Deserialize, Deserializer};
+use serde_json_core::str::EscapedStr;
 
 pub(crate) fn parse_id(resp: &[u8]) -> Result<Option<u64>> {
     #[derive(Debug, Deserialize)]
@@ -188,6 +190,60 @@ impl<'de, R: Deserialize<'de>> Deserialize<'de> for Response<R> {
     }
 }
 
+/// The error of a response that [`Response`] cannot read.
+///
+/// Most pools send `[code, "message", detail]`, which is what [`Response`] takes.
+/// Others leave the detail out or make it an object, send an object with the keys
+/// of JSON-RPC, or only a text. In the `heapless` build a text can also be too
+/// long; it is cut here.
+fn parse_error(resp: &[u8]) -> Option<Error> {
+    fn field<'a, T: Deserialize<'a>>(resp: &'a [u8]) -> Option<T> {
+        #[derive(Deserialize)]
+        struct ErrorField<T> {
+            error: Option<T>,
+        }
+        serde_json_core::from_slice::<ErrorField<T>>(resp)
+            .ok()?
+            .0
+            .error
+    }
+
+    #[derive(Deserialize)]
+    struct ErrorObject<'a> {
+        code: Option<isize>,
+        #[serde(borrow)]
+        message: Option<EscapedStr<'a>>,
+    }
+
+    let (code, message, detail) = if let Some(message) = field::<EscapedStr>(resp) {
+        (None, Some(message).filter(|m| !m.0.is_empty()), None)
+    } else if let Some(error) = field::<ErrorObject>(resp) {
+        (error.code, error.message, None)
+    } else {
+        (
+            field::<Nth<isize, 0>>(resp).and_then(|code| code.0),
+            field::<Nth<EscapedStr, 1>>(resp).and_then(|message| message.0),
+            field::<Nth<EscapedStr, 2>>(resp).and_then(|detail| detail.0),
+        )
+    };
+    if code.is_none() && message.is_none() {
+        return None;
+    }
+    Some(Error::Pool {
+        code: code.unwrap_or(-1),
+        message: message.map(text::<32>).unwrap_or_default(),
+        detail: detail.map(text::<32>),
+    })
+}
+
+/// The payload of a response, or the error of the pool in whatever shape it is.
+fn parse_response<'a, R: Deserialize<'a>>(resp: &'a [u8]) -> Result<R> {
+    match serde_json_core::from_slice::<Response<R>>(resp) {
+        Ok((response, _)) => response.payload,
+        Err(e) => Err(parse_error(resp).unwrap_or(Error::JsonError(e))),
+    }
+}
+
 pub(crate) fn parse_configure(resp: &[u8]) -> Result<Extensions> {
     #[derive(Debug, Deserialize)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -341,16 +397,11 @@ pub(crate) fn parse_connect(resp: &[u8]) -> Result<ConnectResp> {
         }
     }
 
-    serde_json_core::from_slice::<Response<ConnectRespRaw>>(resp)?
-        .0
-        .payload?
-        .try_into()
+    parse_response::<ConnectRespRaw>(resp)?.try_into()
 }
 
 pub(crate) fn parse_authorize(resp: &[u8]) -> Result<bool> {
-    serde_json_core::from_slice::<Response<bool>>(resp)?
-        .0
-        .payload
+    parse_response(resp)
 }
 
 #[cfg(feature = "suggest-difficulty-request")]
@@ -361,9 +412,7 @@ pub(crate) fn parse_suggest_difficulty(resp: &[u8]) -> Result<bool> {
 }
 
 pub(crate) fn parse_submit(resp: &[u8]) -> Result<bool> {
-    serde_json_core::from_slice::<Response<bool>>(resp)?
-        .0
-        .payload
+    parse_response(resp)
 }
 
 #[cfg(test)]
@@ -523,6 +572,57 @@ mod tests {
                 detail: None
             })
         );
+    }
+
+    /// Not every pool sends the three elements `[code, "message", detail]`. The
+    /// response used to be unreadable then, and the share it was for not counted.
+    #[test]
+    fn test_errors_in_all_shapes() {
+        let parse = |error: &str| {
+            parse_submit(std::format!(r#"{{"id":4,"result":null,"error":{error}}}"#).as_bytes())
+        };
+        let pool = |code, message: &str| {
+            Err(Error::Pool {
+                code,
+                message: hstring!(32, message),
+                detail: None,
+            })
+        };
+        for error in [
+            r#"[21,"Job not found"]"#,
+            r#"[21,"Job not found",{"trace":[]}]"#,
+            r#"[21,"Job not found",null,1]"#,
+            r#"{"code":21,"message":"Job not found","data":{"a":[1]}}"#,
+            r#"{"message":"Job not found","code":21}"#,
+        ] {
+            assert_eq!(parse(error), pool(21, "Job not found"), "{error}");
+        }
+        assert_eq!(parse(r#""Job not found""#), pool(-1, "Job not found"));
+        assert_eq!(
+            parse(r#"[null,"Job not found"]"#),
+            pool(-1, "Job not found")
+        );
+        assert_eq!(parse("[21]"), pool(21, ""));
+        // Nothing that says what is wrong.
+        for error in ["[]", "{}", r#""""#, "7", "false"] {
+            assert!(matches!(parse(error), Err(Error::JsonError(_))), "{error}");
+        }
+    }
+
+    /// A text over the `heapless` capacity is cut.
+    #[test]
+    fn test_long_error() {
+        let resp = br#"{"id":4,"result":null,"error":[23,"Low difficulty share of 0.0012345678 (the difficulty of this worker is 65536)","x"]}"#;
+        let Err(Error::Pool {
+            code,
+            message,
+            detail,
+        }) = parse_submit(resp)
+        else {
+            panic!("not read");
+        };
+        assert_eq!((code, detail.as_deref()), (23, Some("x")));
+        assert!(message.starts_with("Low difficulty share of 0.001234"));
     }
 
     /// Pools add fields of their own to a response. They used to fail the whole

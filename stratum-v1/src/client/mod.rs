@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod job;
+mod json;
 mod notification;
 mod redact;
 mod request;
