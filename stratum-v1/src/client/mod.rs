@@ -87,6 +87,8 @@ struct PendingSuggestion {
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Message {
+    /// The pool answered `mining.configure`. [`Client::configuration`] tells what
+    /// it granted, which can be less than what was asked for.
     Configured,
     Connected,
     Authorized,
@@ -172,6 +174,15 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
 
     pub async fn roll_job(&mut self) -> Result<Job> {
         self.job_creator.roll()
+    }
+
+    /// What the pool granted of the extensions sent with [`Client::send_configure`].
+    ///
+    /// `None` until [`Message::Configured`] has been reported. An extension that
+    /// the pool refused is `None` in there. So is `minimum_difficulty` when the
+    /// pool granted it without repeating the value.
+    pub fn configuration(&self) -> Option<&Extensions> {
+        self.configuration.as_ref()
     }
 
     /// The work from the latest `mining.notify`, or `None` before the first one.
@@ -332,7 +343,17 @@ impl<C: Read + ReadReady + Write, const RX_BUF_SIZE: usize, const TX_BUF_SIZE: u
                 let req = self.reqs.swap_remove(&id);
                 match req {
                     Some(ReqKind::Configure) => {
-                        self.configuration = Some(consume!(response::parse_configure(line)));
+                        let configuration = consume!(response::parse_configure(line));
+                        // The pool sends `mining.set_version_mask` only when the mask
+                        // changes later on.
+                        if let Some(mask) = configuration
+                            .version_rolling
+                            .as_ref()
+                            .and_then(|version_rolling| version_rolling.mask)
+                        {
+                            self.job_creator.set_version_mask(mask);
+                        }
+                        self.configuration = Some(configuration);
                         info!("Stratum v1 Client Configured");
                         msg = Some(Message::Configured);
                     }

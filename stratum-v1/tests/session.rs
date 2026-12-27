@@ -166,6 +166,40 @@ fn an_error_without_an_id_is_reported() {
 
 // ----- login -----
 
+/// BIP 310: each extension is `true`, `false`, or a text that says what is wrong.
+#[test]
+fn configure_answers_in_all_shapes() {
+    for answer in [
+        r#"{}"#,
+        r#"{"version-rolling":false}"#,
+        r#"{"version-rolling":"not supported"}"#,
+        r#"{"version-rolling":true,"version-rolling.mask":"1fffe000","minimum-difficulty":true}"#,
+        r#"{"version-rolling":true,"version-rolling.mask":"ffffffff","minimum-difficulty":false}"#,
+        r#"{"version-rolling":true,"version-rolling.mask":"00000000","minimum-difficulty":"no"}"#,
+        r#"{"version-rolling":null,"something":{"new":[1]}}"#,
+    ] {
+        let (mut miner, pool) = configuring();
+        pool.sends(&format!(r#"{{"id":1,"result":{answer},"error":null}}"#));
+        assert_eq!(next(&mut miner), Ok(Some(Message::Configured)), "{answer}");
+    }
+}
+
+#[test]
+fn what_the_pool_granted() {
+    let (mut miner, pool) = configuring();
+    assert_eq!(miner.configuration(), None);
+    pool.sends(
+        r#"{"id":1,"result":{"version-rolling":true,"version-rolling.mask":"00ffe000","minimum-difficulty":"no"},"error":null}"#,
+    );
+    assert_eq!(next(&mut miner), Ok(Some(Message::Configured)));
+    let granted = miner.configuration().unwrap();
+    assert_eq!(
+        granted.version_rolling.as_ref().and_then(|v| v.mask),
+        Some(0x00ff_e000)
+    );
+    assert_eq!(granted.minimum_difficulty, None);
+}
+
 /// "No" is an answer: it must not look like one that never comes.
 #[test]
 fn a_refused_login_is_an_error() {
@@ -335,6 +369,19 @@ fn block_100000_is_rebuilt() {
     let mut hash = sha256d::Hash::hash(&header).to_byte_array();
     hash.reverse();
     assert_eq!(hash[..8], [0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xba, 0x27]);
+}
+
+/// The bits granted in the `mining.configure` answer are the ones that are rolled.
+#[test]
+fn software_version_rolling_uses_the_granted_bits() {
+    let (mut miner, pool) = mining(); // 1fffe000
+    miner.enable_software_rolling(true, false, false);
+    pool.sends(&block_100000("a", true));
+    assert_eq!(next(&mut miner), Ok(Some(CLEAN_WORK)));
+    let versions: Vec<i32> = (0..3)
+        .map(|_| now(miner.roll_job()).unwrap().header.version)
+        .collect();
+    assert_eq!(versions, [0x2001, 0x4001, 0x6001]);
 }
 
 // ----- sending -----

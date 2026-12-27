@@ -247,10 +247,6 @@ pub(crate) fn parse_configure(resp: &[u8]) -> Result<Extensions> {
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     pub struct ConfigureRespRaw {
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "version-rolling")]
-        pub version_rolling: Option<bool>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
         #[serde(rename = "version-rolling.mask")]
         pub version_rolling_mask: Option<tstring!(8)>,
 
@@ -259,20 +255,8 @@ pub(crate) fn parse_configure(resp: &[u8]) -> Result<Extensions> {
         pub version_rolling_min_bit_count: Option<u8>,
 
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "minimum-difficulty")]
-        pub minimum_difficulty: Option<bool>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
         #[serde(rename = "minimum-difficulty.value")]
         pub minimum_difficulty_value: Option<u32>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "subscribe-extranonce")]
-        pub subscribe_extranonce: Option<bool>,
-
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(rename = "info")]
-        pub info: Option<bool>,
 
         #[serde(skip_serializing_if = "Option::is_none")]
         #[serde(rename = "info.connection-url")]
@@ -291,54 +275,48 @@ pub(crate) fn parse_configure(resp: &[u8]) -> Result<Extensions> {
         pub info_hw_id: Option<tstring!(32)>,
     }
 
-    impl TryFrom<ConfigureRespRaw> for Extensions {
-        type Error = Error;
-
-        fn try_from(raw: ConfigureRespRaw) -> Result<Self> {
-            Ok(Extensions {
-                version_rolling: if raw.version_rolling.is_some_and(|v| v) {
-                    Some(VersionRolling {
-                        mask: if raw.version_rolling_mask.is_some() {
-                            let mut v = [0; 4];
-                            hex_decode(raw.version_rolling_mask.unwrap().as_bytes(), &mut v)?;
-                            Some(u32::from_be_bytes(v))
-                        } else {
-                            None
-                        },
-                        min_bit_count: raw.version_rolling_min_bit_count,
-                    })
-                } else {
-                    None
-                },
-                minimum_difficulty: if raw.minimum_difficulty.is_some_and(|v| v) {
-                    raw.minimum_difficulty_value
-                } else {
-                    None
-                },
-                subscribe_extranonce: if raw.subscribe_extranonce.is_some_and(|v| v) {
-                    Some(())
-                } else {
-                    None
-                },
-                info: if raw.info.is_some_and(|v| v) {
-                    Some(Info {
-                        connection_url: raw.info_connection_url,
-                        hw_version: raw.info_hw_version,
-                        sw_version: raw.info_sw_version,
-                        hw_id: raw.info_hw_id,
-                    })
-                } else {
-                    None
-                },
-            })
-        }
+    /// Whether the pool granted an extension. BIP 310 lets it answer with `true`,
+    /// with `false`, or with a text that tells what is wrong. The text cannot be
+    /// read along with the other values, which have one type each.
+    macro_rules! granted {
+        ($extension:literal) => {{
+            #[derive(Deserialize)]
+            struct Extension {
+                #[serde(rename = $extension)]
+                granted: bool,
+            }
+            matches!(
+                parse_response::<Extension>(resp),
+                Ok(Extension { granted: true })
+            )
+        }};
     }
 
-    serde_json_core::from_slice::<Response<ConfigureRespRaw>>(resp)?
-        .0
-        .payload
-        .map_err(|_| Error::RpcOther)?
-        .try_into()
+    let raw: ConfigureRespRaw = parse_response(resp)?;
+    let mask = match raw.version_rolling_mask {
+        Some(mask) => {
+            let mut v = [0; 4];
+            hex_decode(mask.as_bytes(), &mut v)?;
+            Some(u32::from_be_bytes(v))
+        }
+        None => None,
+    };
+    Ok(Extensions {
+        version_rolling: granted!("version-rolling").then_some(VersionRolling {
+            mask,
+            min_bit_count: raw.version_rolling_min_bit_count,
+        }),
+        minimum_difficulty: raw
+            .minimum_difficulty_value
+            .filter(|_| granted!("minimum-difficulty")),
+        subscribe_extranonce: granted!("subscribe-extranonce").then_some(()),
+        info: granted!("info").then_some(Info {
+            connection_url: raw.info_connection_url,
+            hw_version: raw.info_hw_version,
+            sw_version: raw.info_sw_version,
+            hw_id: raw.info_hw_id,
+        }),
+    })
 }
 
 #[cfg(feature = "alloc")]
@@ -504,6 +482,41 @@ mod tests {
                 }),
                 minimum_difficulty: None,
                 subscribe_extranonce: None,
+                info: None,
+            })
+        );
+    }
+
+    /// BIP 310: an extension is granted with `true`, and refused with `false` or
+    /// with a text. The text used to make the whole response unreadable.
+    #[test]
+    fn test_refused_extensions() {
+        for refused in ["false", r#""not supported""#, "null"] {
+            let resp = std::format!(
+                r#"{{"id":1,"error":null,"result":{{"version-rolling":{refused},"version-rolling.mask":"1fffe000","minimum-difficulty":true,"minimum-difficulty.value":512,"subscribe-extranonce":{refused},"info":{refused}}}}}"#
+            );
+            assert_eq!(
+                parse_configure(resp.as_bytes()),
+                Ok(Extensions {
+                    version_rolling: None,
+                    minimum_difficulty: Some(512),
+                    subscribe_extranonce: None,
+                    info: None,
+                }),
+                "{refused}"
+            );
+        }
+        // The other way round.
+        let resp = br#"{"id":1,"error":null,"result":{"minimum-difficulty":"no","version-rolling":true,"version-rolling.mask":"1fffe000","subscribe-extranonce":true}}"#;
+        assert_eq!(
+            parse_configure(resp),
+            Ok(Extensions {
+                version_rolling: Some(VersionRolling {
+                    mask: Some(0x1fff_e000),
+                    min_bit_count: None,
+                }),
+                minimum_difficulty: None,
+                subscribe_extranonce: Some(()),
                 info: None,
             })
         );
